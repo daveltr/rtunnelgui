@@ -89,6 +89,22 @@ pub struct PortMap {
     pub remote: u16,
 }
 
+impl Forward {
+    /// Where to reach a Local forward from this machine.
+    pub fn local_addr(&self) -> String {
+        let host = match self.bind_addr.as_deref() {
+            None | Some("") | Some("*") | Some("0.0.0.0") | Some("::") => "localhost",
+            Some(a) => a,
+        };
+        format!("{host}:{}", self.bind_port)
+    }
+
+    pub fn url(&self) -> String {
+        let scheme = if matches!(self.target_port, 443 | 8443) { "https" } else { "http" };
+        format!("{scheme}://{}", self.local_addr())
+    }
+}
+
 impl Group {
     /// Forward ids are derived from the group id + local port, so they are stable across runs and edits.
     pub fn forwards(&self) -> Vec<Forward> {
@@ -152,6 +168,17 @@ mod tests {
         assert_eq!(a[0].id, b[0].id);
         assert_ne!(a[0].id, a[1].id);
         assert_eq!(a[1].summary(), "L 80 → localhost:80 via pluto");
+    }
+
+    #[test]
+    fn local_address_and_url() {
+        let g = Group { id: Uuid::new_v4(), name: "G".into(), ssh_host: "h".into(), ssh_port: None, identity: None, extra_opts: vec![], ports: parse_ports("8080:80 9443:443").unwrap(), auto_start: false, auto_reconnect: false };
+        let f = g.forwards();
+        assert_eq!((f[0].local_addr(), f[0].url()), ("localhost:8080".into(), "http://localhost:8080".into()));
+        assert_eq!(f[1].url(), "https://localhost:9443");
+        let mut x = f[0].clone();
+        x.bind_addr = Some("10.0.0.5".into());
+        assert_eq!(x.local_addr(), "10.0.0.5:8080");
     }
 
     #[test]

@@ -13,10 +13,15 @@ fn set_launch_at_login(enable: bool) -> Result<(), String> {
     if enable { al.enable() } else { al.disable() }.map_err(|e| e.to_string())
 }
 
+/// Hand a folder or URL to the OS (default file manager or browser).
+pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) {
+    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    let _ = std::process::Command::new(opener).arg(target).spawn();
+}
+
 fn open_folder(p: &std::path::Path) {
     let _ = std::fs::create_dir_all(p);
-    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
-    let _ = std::process::Command::new(opener).arg(p).spawn();
+    open_external(p);
 }
 
 impl App {

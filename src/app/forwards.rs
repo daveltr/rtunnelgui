@@ -1,6 +1,7 @@
 use eframe::egui::{self, Color32, RichText};
 use uuid::Uuid;
 
+use super::settings_tab::open_external;
 use super::{is_active, port_text, App, Draft, GroupDraft, WARN_COLOR};
 use crate::hosts::KnownHost;
 use crate::model::{Forward, Group, Kind, Status};
@@ -168,6 +169,18 @@ impl App {
                                 }
                                 if ui.button("Delete").clicked() {
                                     action = Some(("delete", f.id));
+                                }
+                                if f.kind == Kind::Local {
+                                    ui.menu_button("⋯", |ui| {
+                                        if ui.add_enabled(is_active(&stt), egui::Button::new("Open in browser")).clicked() {
+                                            open_external(f.url());
+                                            ui.close();
+                                        }
+                                        if ui.button("Copy address").clicked() {
+                                            ui.ctx().copy_text(f.local_addr());
+                                            ui.close();
+                                        }
+                                    });
                                 }
                             });
                             ui.end_row();

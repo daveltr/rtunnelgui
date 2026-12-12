@@ -11,6 +11,7 @@ A small cross-platform desktop app (Rust, egui) for managing SSH port forwards w
 - **Favorite groups:** one server plus several ports (`3000 9002 80`, or `8080:80` for local:remote), started and stopped with one click. Each port is its own `ssh` process with its own status.
 - **Tray:** closing the window hides it; the tray menu starts/stops forwards and groups. Optional start-minimized and launch-at-login.
 - **Far-end check:** every 30s (Settings, 0 = off) each running `-L`/`-R` forward is probed. If nothing is listening at the target, the dot turns orange with a "no listener at target" note, also on the server and group rows. The probe connects to the local port and treats an instant close by `ssh` as a refused target, so the target service sees a short connect/disconnect.
+- **Open and copy:** a "⋯" menu on each local forward opens it in the browser (`https` for target ports 443/8443) or copies `localhost:port`.
 - **Auto-reconnect:** exponential backoff from 1s to 60s, per forward or group.
 - **Ports tab:** TCP listeners on this machine, which ones belong to your tunnels, and conflict warnings when you pick a port.
 - **History:** every session, with Re-run.
