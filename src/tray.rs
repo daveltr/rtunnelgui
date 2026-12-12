@@ -43,6 +43,10 @@ fn parse_action(id: &str) -> Option<TrayAction> {
 }
 
 fn icon(active: bool) -> Icon {
+    // macOS: black glyph, drawn as a template so the menu bar tints it. Elsewhere: grey idle, green active.
+    #[cfg(target_os = "macos")]
+    let png: &[u8] = if active { include_bytes!("../assets/icon_active_tpl.png") } else { include_bytes!("../assets/icon_idle_tpl.png") };
+    #[cfg(not(target_os = "macos"))]
     let png: &[u8] = if active { include_bytes!("../assets/icon_active.png") } else { include_bytes!("../assets/icon_idle.png") };
     let img = image::load_from_memory(png).expect("embedded icon").to_rgba8();
     let (w, h) = img.dimensions();
@@ -78,6 +82,7 @@ fn build(st: &TrayState) -> Result<TrayIcon, tray_icon::Error> {
         .with_menu(Box::new(menu(st)))
         .with_icon(icon(false))
         .with_tooltip("SSH Tunnel Manager")
+        .with_icon_as_template(cfg!(target_os = "macos"))
         .with_menu_on_left_click(cfg!(target_os = "macos")) // elsewhere left-click toggles the window
         .build()
 }
