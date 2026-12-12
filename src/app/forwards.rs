@@ -2,7 +2,8 @@ use eframe::egui::{self, Color32, RichText};
 use uuid::Uuid;
 
 use super::settings_tab::open_external;
-use super::{is_active, port_text, App, Draft, GroupDraft, WARN_COLOR};
+use super::drafts::{port_text, Draft, GroupDraft};
+use super::{is_active, rollup_color, App, WARN_COLOR};
 use crate::hosts::KnownHost;
 use crate::model::{Forward, Group, Kind, Status};
 use crate::{ports, service, ssh_config, tunnel};
@@ -55,7 +56,7 @@ impl App {
             let ports: Vec<String> = g.ports.iter().map(|p| if p.local == p.remote { p.local.to_string() } else { format!("{}:{}", p.local, p.remote) }).collect();
             let dead: Vec<String> = fwds.iter().filter(|f| self.no_listener(f.id)).map(|f| f.bind_port.to_string()).collect();
             ui.horizontal(|ui| {
-                let color = if !dead.is_empty() { WARN_COLOR } else if running == fwds.len() { Color32::GREEN } else if active > 0 { Color32::YELLOW } else { Color32::GRAY };
+                let color = rollup_color(running, active, fwds.len(), false, !dead.is_empty());
                 ui.label(RichText::new("●").color(color));
                 ui.strong(&g.name);
                 ui.label(format!("{} — ports {} ({running}/{} running)", g.ssh_host, ports.join(", "), fwds.len()));
@@ -117,7 +118,7 @@ impl App {
             }
         }
         for host in servers {
-            let fwds: Vec<&Forward> = self.forwards.iter().filter(|f| f.ssh_host == host).collect();
+            let fwds: Vec<&Forward> = self.forwards_on(host).collect();
             let st = |f: &Forward| self.status.get(&f.id).cloned().unwrap_or(Status::Stopped);
             let running = fwds.iter().filter(|f| matches!(st(f), Status::Running { .. })).count();
             let active = fwds.iter().filter(|f| is_active(&st(f))).count();
@@ -126,7 +127,7 @@ impl App {
             let id = ui.make_persistent_id(("server", host));
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
                 .show_header(ui, |ui| {
-                    let color = if failed { Color32::RED } else if dead > 0 { WARN_COLOR } else if running == fwds.len() { Color32::GREEN } else if active > 0 { Color32::YELLOW } else { Color32::GRAY };
+                    let color = rollup_color(running, active, fwds.len(), failed, dead > 0);
                     ui.strong(host);
                     ui.label(RichText::new("●").color(color)).on_hover_text(format!("{running}/{} running", fwds.len()));
                     // Per-server menu; more server-level items can go here later.
@@ -228,7 +229,7 @@ impl App {
             self.confirm_delete_host = delete_host;
         }
         if let Some((start, host)) = host_action {
-            let ids: Vec<Uuid> = self.forwards.iter().filter(|f| f.ssh_host == host).map(|f| f.id).collect();
+            let ids: Vec<Uuid> = self.forwards_on(&host).map(|f| f.id).collect();
             for id in ids {
                 match (start, self.active(id)) {
                     (true, false) => self.start(id),
@@ -532,7 +533,7 @@ impl App {
 
     pub(super) fn delete_host_window(&mut self, ctx: &egui::Context) {
         let Some(host) = self.confirm_delete_host.clone() else { return };
-        let ids: Vec<Uuid> = self.forwards.iter().filter(|f| f.ssh_host == host).map(|f| f.id).collect();
+        let ids: Vec<Uuid> = self.forwards_on(&host).map(|f| f.id).collect();
         let mut close = false;
         egui::Window::new("Delete all forwards").collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label(format!("Delete all {} forwards on \"{host}\"? Running tunnels will be stopped. Groups are kept.", ids.len()));

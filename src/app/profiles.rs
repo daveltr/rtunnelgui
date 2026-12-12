@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, RichText};
 use uuid::Uuid;
 
 use super::{is_active, App};
@@ -73,7 +73,7 @@ impl App {
             let ids = self.profile_forward_ids(p);
             let active = ids.iter().filter(|i| self.status.get(i).is_some_and(is_active)).count();
             ui.horizontal(|ui| {
-                let color = if active == 0 { Color32::GRAY } else if active == ids.len() { Color32::GREEN } else { Color32::YELLOW };
+                let color = super::rollup_color(active, active, ids.len(), false, false);
                 ui.label(RichText::new("●").color(color));
                 ui.strong(&p.name);
                 ui.label(format!("({active}/{} running)", ids.len()));

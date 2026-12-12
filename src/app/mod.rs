@@ -1,3 +1,4 @@
+mod drafts;
 mod forwards;
 mod history_tab;
 mod hosts_panel;
@@ -15,9 +16,11 @@ use crossbeam_channel::{unbounded, Receiver, Sender};
 use eframe::egui::{self, Color32, ViewportCommand};
 use uuid::Uuid;
 
+use drafts::{Draft, GroupDraft};
+
 use crate::history::{self, HistoryEntry};
 use crate::hosts::{self, HostSource, KnownHost};
-use crate::model::{parse_ports, Forward, Group, Kind, Profile, Settings, Status};
+use crate::model::{Forward, Group, Kind, Profile, Settings, Status};
 use crate::ports::{self, PortInfo};
 use crate::tray::{self, Tray, TrayAction, TrayState};
 use crate::tunnel::{self, TunnelEvent, TunnelManager};
@@ -27,6 +30,21 @@ const STABLE_AFTER_SECS: i64 = 30;
 /// Probes in a row that must find no listener before the UI warns (one miss can be a blip).
 const MISSES_TO_WARN: u8 = 2;
 pub(super) const WARN_COLOR: Color32 = Color32::from_rgb(255, 140, 0);
+
+/// Dot colour for a row that stands for several tunnels (server, group, profile).
+pub(super) fn rollup_color(running: usize, active: usize, total: usize, failed: bool, dead: bool) -> Color32 {
+    if failed {
+        Color32::RED
+    } else if dead {
+        WARN_COLOR
+    } else if total > 0 && running == total {
+        Color32::GREEN
+    } else if active > 0 {
+        Color32::YELLOW
+    } else {
+        Color32::GRAY
+    }
+}
 
 pub enum AppEvent {
     Tunnel(TunnelEvent),
@@ -79,221 +97,6 @@ fn notify(title: String, body: String) {
     std::thread::spawn(move || {
         let _ = notify_rust::Notification::new().summary(&title).body(&body).show();
     });
-}
-
-fn opt(s: &str) -> Option<String> {
-    Some(s.trim().to_string()).filter(|s| !s.is_empty())
-}
-
-fn parse_port(label: &str, s: &str) -> Result<u16, String> {
-    match s.trim().parse::<u16>() {
-        Ok(p) if p >= 1 => Ok(p),
-        _ => Err(format!("{label} must be a port 1–65535")),
-    }
-}
-
-/// "8080" → (8080, 8080); "8080:80" → (8080, 80). Dynamic takes one port; its target is 0.
-fn parse_port_pair(s: &str, dynamic: bool) -> Result<(u16, u16), String> {
-    let (l, r) = match s.split_once(':') {
-        Some((l, r)) => (l, Some(r)),
-        None => (s, None),
-    };
-    let local = parse_port("port", l)?;
-    match (dynamic, r) {
-        (true, Some(_)) => Err("dynamic takes one port".into()),
-        (true, None) => Ok((local, 0)),
-        (false, r) => Ok((local, r.map(|r| parse_port("remote port", r)).transpose()?.unwrap_or(local))),
-    }
-}
-
-/// Inverse of `parse_port_pair`.
-fn port_text(local: u16, remote: Option<u16>) -> String {
-    match remote {
-        Some(r) if r != local => format!("{local}:{r}"),
-        _ => local.to_string(),
-    }
-}
-
-/// Text-field mirror of a `Forward` while the dialog is open.
-struct Draft {
-    id: Uuid,
-    is_new: bool,
-    name: String,
-    kind: Kind,
-    bind_addr: String,
-    /// "3000" (same both sides) or "8080:80" (local:remote).
-    port: String,
-    target_host: String,
-    ssh_host: String,
-    ssh_port: String,
-    identity: String,
-    extra_opts: String,
-    auto_start: bool,
-    auto_reconnect: bool,
-    /// Host whose last forward already seeded the advanced fields.
-    inherited_for: String,
-}
-
-impl Draft {
-    fn new(reconnect_default: bool) -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            is_new: true,
-            name: String::new(),
-            kind: Kind::Local,
-            bind_addr: String::new(),
-            port: String::new(),
-            target_host: "localhost".into(),
-            ssh_host: String::new(),
-            ssh_port: String::new(),
-            identity: String::new(),
-            extra_opts: String::new(),
-            auto_start: false,
-            auto_reconnect: reconnect_default,
-            inherited_for: String::new(),
-        }
-    }
-
-    fn from(f: &Forward) -> Self {
-        Self {
-            id: f.id,
-            is_new: false,
-            name: f.name.clone(),
-            kind: f.kind,
-            bind_addr: f.bind_addr.clone().unwrap_or_default(),
-            port: port_text(f.bind_port, (f.kind != Kind::Dynamic).then_some(f.target_port)),
-            target_host: f.target_host.clone(),
-            ssh_host: f.ssh_host.clone(),
-            ssh_port: f.ssh_port.map(|p| p.to_string()).unwrap_or_default(),
-            identity: f.identity.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-            extra_opts: f.extra_opts.join(" "),
-            auto_start: f.auto_start,
-            auto_reconnect: f.auto_reconnect,
-            inherited_for: f.ssh_host.clone(),
-        }
-    }
-
-    /// Name used when the field is left empty.
-    fn auto_name(&self) -> String {
-        let port = self.port.split(':').next().unwrap_or_default().trim();
-        format!("{} :{port}", self.ssh_host.trim())
-    }
-
-    fn to_forward(&self, others: &[Forward]) -> Result<Forward, String> {
-        if self.ssh_host.trim().is_empty() {
-            return Err("SSH host is required".into());
-        }
-        let dynamic = self.kind == Kind::Dynamic;
-        let (bind_port, target_port) = parse_port_pair(&self.port, dynamic)?;
-        let taken = |n: &str| others.iter().any(|o| o.id != self.id && o.name == n);
-        let name = if self.name.trim().is_empty() {
-            // Auto name: add " (2)", " (3)" … until unique.
-            let base = self.auto_name();
-            let mut n = base.clone();
-            for i in 2.. {
-                if !taken(&n) {
-                    break;
-                }
-                n = format!("{base} ({i})");
-            }
-            n
-        } else {
-            let n = self.name.trim().to_string();
-            if taken(&n) {
-                return Err(format!("name \"{n}\" is already used"));
-            }
-            n
-        };
-        if !dynamic && self.target_host.trim().is_empty() {
-            return Err("target host is required".into());
-        }
-        Ok(Forward {
-            id: self.id,
-            name,
-            kind: self.kind,
-            bind_addr: opt(&self.bind_addr),
-            bind_port,
-            target_host: self.target_host.trim().into(),
-            target_port,
-            ssh_host: self.ssh_host.trim().into(),
-            ssh_port: opt(&self.ssh_port).map(|_| parse_port("SSH port", &self.ssh_port)).transpose()?,
-            identity: opt(&self.identity).map(Into::into),
-            // ponytail: split on whitespace, no quoting; fine for -J/-o style options.
-            extra_opts: self.extra_opts.split_whitespace().map(String::from).collect(),
-            auto_start: self.auto_start,
-            auto_reconnect: self.auto_reconnect,
-        })
-    }
-}
-
-/// Text-field mirror of a `Group` while the dialog is open.
-struct GroupDraft {
-    id: Uuid,
-    is_new: bool,
-    name: String,
-    ssh_host: String,
-    ssh_port: String,
-    identity: String,
-    extra_opts: String,
-    ports: String,
-    auto_start: bool,
-    auto_reconnect: bool,
-}
-
-impl GroupDraft {
-    fn new(reconnect_default: bool) -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            is_new: true,
-            name: String::new(),
-            ssh_host: String::new(),
-            ssh_port: String::new(),
-            identity: String::new(),
-            extra_opts: String::new(),
-            ports: String::new(),
-            auto_start: false,
-            auto_reconnect: reconnect_default,
-        }
-    }
-
-    fn from(g: &Group) -> Self {
-        Self {
-            id: g.id,
-            is_new: false,
-            name: g.name.clone(),
-            ssh_host: g.ssh_host.clone(),
-            ssh_port: g.ssh_port.map(|p| p.to_string()).unwrap_or_default(),
-            identity: g.identity.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default(),
-            extra_opts: g.extra_opts.join(" "),
-            ports: g.ports.iter().map(|p| if p.local == p.remote { p.local.to_string() } else { format!("{}:{}", p.local, p.remote) }).collect::<Vec<_>>().join(" "),
-            auto_start: g.auto_start,
-            auto_reconnect: g.auto_reconnect,
-        }
-    }
-
-    fn to_group(&self, others: &[Group]) -> Result<Group, String> {
-        let name = self.name.trim();
-        if name.is_empty() {
-            return Err("name is required".into());
-        }
-        if others.iter().any(|o| o.id != self.id && o.name == name) {
-            return Err(format!("group \"{name}\" already exists"));
-        }
-        if self.ssh_host.trim().is_empty() {
-            return Err("SSH host is required".into());
-        }
-        Ok(Group {
-            id: self.id,
-            name: name.into(),
-            ssh_host: self.ssh_host.trim().into(),
-            ssh_port: opt(&self.ssh_port).map(|_| parse_port("SSH port", &self.ssh_port)).transpose()?,
-            identity: opt(&self.identity).map(Into::into),
-            extra_opts: self.extra_opts.split_whitespace().map(String::from).collect(),
-            ports: parse_ports(&self.ports)?,
-            auto_start: self.auto_start,
-            auto_reconnect: self.auto_reconnect,
-        })
-    }
 }
 
 pub struct App {
@@ -711,8 +514,13 @@ impl App {
     }
 
     /// Forward ids on one SSH host: standalone forwards, then group ports.
+    /// Standalone forwards on a host (group ports are not included).
+    fn forwards_on<'a>(&'a self, host: &'a str) -> impl Iterator<Item = &'a Forward> {
+        self.forwards.iter().filter(move |f| f.ssh_host == host)
+    }
+
     fn host_forward_ids(&self, host: &str) -> Vec<Uuid> {
-        let mut ids: Vec<Uuid> = self.forwards.iter().filter(|f| f.ssh_host == host).map(|f| f.id).collect();
+        let mut ids: Vec<Uuid> = self.forwards_on(host).map(|f| f.id).collect();
         ids.extend(self.groups.iter().filter(|g| g.ssh_host == host).flat_map(Group::forwards).map(|f| f.id));
         ids
     }
@@ -731,7 +539,7 @@ impl App {
                 let ids = self.host_forward_ids(host);
                 let running = ids.iter().filter(|i| self.active(**i)).count();
                 let mut items: Vec<tray::Entry> =
-                    self.forwards.iter().filter(|f| f.ssh_host == host).map(|f| tray::Entry { id: format!("f:{}", f.id), label: f.name.clone(), checked: self.active(f.id) }).collect();
+                    self.forwards_on(host).map(|f| tray::Entry { id: format!("f:{}", f.id), label: f.name.clone(), checked: self.active(f.id) }).collect();
                 items.extend(self.groups.iter().filter(|g| g.ssh_host == host).map(|g| tray::Entry {
                     id: format!("g:{}", g.id),
                     label: format!("★ {} ({} ports)", g.name, g.ports.len()),
@@ -918,29 +726,6 @@ mod tests {
     fn backoff_doubles_to_cap() {
         let v: Vec<u64> = (1..=9).map(backoff_secs).collect();
         assert_eq!(v, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
-    }
-
-    #[test]
-    fn port_field_round_trips() {
-        assert_eq!(parse_port_pair("5173", false), Ok((5173, 5173)));
-        assert_eq!(parse_port_pair("8080:80", false), Ok((8080, 80)));
-        assert_eq!(parse_port_pair("1080", true), Ok((1080, 0)));
-        assert!(parse_port_pair("1080:80", true).is_err() && parse_port_pair("", false).is_err() && parse_port_pair("1:x", false).is_err());
-        assert_eq!(port_text(8080, Some(80)), "8080:80");
-        assert_eq!(port_text(5173, Some(5173)), "5173");
-        assert_eq!(port_text(1080, None), "1080");
-    }
-
-    #[test]
-    fn empty_name_gets_unique_auto_name() {
-        let mut d = Draft::new(false);
-        d.ssh_host = "phobos".into();
-        d.port = "5173".into();
-        let mut other = d.to_forward(&[]).unwrap();
-        assert_eq!(other.name, "phobos :5173");
-        assert_eq!(d.to_forward(&[other.clone()]).unwrap().name, "phobos :5173"); // editing itself: not a clash
-        other.id = Uuid::new_v4();
-        assert_eq!(d.to_forward(&[other]).unwrap().name, "phobos :5173 (2)");
     }
 
     #[test]
