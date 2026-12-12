@@ -108,6 +108,7 @@ impl App {
 
         let mut action: Option<(&str, Uuid)> = None;
         let mut host_action: Option<(bool, String)> = None; // (start?, ssh host)
+        let mut delete_host: Option<String> = None;
         // Servers in order of first appearance.
         let mut servers: Vec<&str> = vec![];
         for f in &self.forwards {
@@ -126,20 +127,30 @@ impl App {
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
                 .show_header(ui, |ui| {
                     let color = if failed { Color32::RED } else if dead > 0 { WARN_COLOR } else if running == fwds.len() { Color32::GREEN } else if active > 0 { Color32::YELLOW } else { Color32::GRAY };
-                    ui.label(RichText::new("●").color(color));
                     ui.strong(host);
+                    ui.label(RichText::new("●").color(color)).on_hover_text(format!("{running}/{} running", fwds.len()));
+                    // Per-server menu; more server-level items can go here later.
+                    egui::containers::menu::MenuButton::from_button(egui::Button::new("⚙").frame(false)).ui(ui, |ui| {
+                        if active < fwds.len() && ui.button("▶ Start all").clicked() {
+                            host_action = Some((true, host.to_string()));
+                            ui.close();
+                        }
+                        if active > 0 && ui.button("■ Stop all").clicked() {
+                            host_action = Some((false, host.to_string()));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if ui.button("Delete all forwards…").clicked() {
+                            delete_host = Some(host.to_string());
+                            ui.close();
+                        }
+                    });
                     ui.label(format!("({running}/{} running)", fwds.len()));
                     if let Some(l) = self.latency_label(host) {
                         ui.weak(l).on_hover_text("TCP connect time to the SSH server");
                     }
                     if dead > 0 {
                         ui.colored_label(WARN_COLOR, format!("⚠ {dead} without listener"));
-                    }
-                    if active < fwds.len() && ui.button("Start all").clicked() {
-                        host_action = Some((true, host.to_string()));
-                    }
-                    if active > 0 && ui.button("Stop all").clicked() {
-                        host_action = Some((false, host.to_string()));
                     }
                 })
                 .body(|ui| {
@@ -213,6 +224,9 @@ impl App {
             }
         }
 
+        if delete_host.is_some() {
+            self.confirm_delete_host = delete_host;
+        }
         if let Some((start, host)) = host_action {
             let ids: Vec<Uuid> = self.forwards.iter().filter(|f| f.ssh_host == host).map(|f| f.id).collect();
             for id in ids {
@@ -513,6 +527,30 @@ impl App {
         });
         if close {
             self.confirm_delete = None;
+        }
+    }
+
+    pub(super) fn delete_host_window(&mut self, ctx: &egui::Context) {
+        let Some(host) = self.confirm_delete_host.clone() else { return };
+        let ids: Vec<Uuid> = self.forwards.iter().filter(|f| f.ssh_host == host).map(|f| f.id).collect();
+        let mut close = false;
+        egui::Window::new("Delete all forwards").collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.label(format!("Delete all {} forwards on \"{host}\"? Running tunnels will be stopped. Groups are kept.", ids.len()));
+            ui.horizontal(|ui| {
+                if ui.button("Delete all").clicked() {
+                    for id in &ids {
+                        self.stop_tunnel(*id);
+                        self.status.remove(id);
+                    }
+                    self.forwards.retain(|f| f.ssh_host != host);
+                    self.save();
+                    close = true;
+                }
+                close |= ui.button("Cancel").clicked();
+            });
+        });
+        if close {
+            self.confirm_delete_host = None;
         }
     }
 

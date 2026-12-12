@@ -1,16 +1,18 @@
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use uuid::Uuid;
 
 use crate::app::{AppEvent, Bus};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum TrayAction {
     ToggleWindow,
     Show,
     ToggleForward(Uuid),
     ToggleGroup(Uuid),
     ToggleProfile(Uuid),
+    /// Start every forward on this SSH host, or stop them if any is active.
+    ToggleServer(String),
     Quit,
 }
 
@@ -21,9 +23,19 @@ pub struct Entry {
     pub checked: bool,
 }
 
+/// One submenu: a server with its forwards and groups.
+#[derive(Clone, PartialEq)]
+pub struct Server {
+    pub host: String,
+    pub label: String,
+    pub checked: bool,
+    pub items: Vec<Entry>,
+}
+
 #[derive(Clone, PartialEq, Default)]
 pub struct TrayState {
-    pub entries: Vec<Entry>,
+    pub profiles: Vec<Entry>,
+    pub servers: Vec<Server>,
     pub active: usize,
 }
 
@@ -33,6 +45,9 @@ fn parse_action(id: &str) -> Option<TrayAction> {
         "quit" => Some(TrayAction::Quit),
         _ => {
             let (kind, rest) = id.split_once(':')?;
+            if kind == "s" {
+                return Some(TrayAction::ToggleServer(rest.to_string()));
+            }
             let uuid = Uuid::parse_str(rest).ok()?;
             match kind {
                 "f" => Some(TrayAction::ToggleForward(uuid)),
@@ -59,10 +74,22 @@ fn menu(st: &TrayState) -> Menu {
     let m = Menu::new();
     let _ = m.append(&MenuItem::with_id("toggle_window", "Show / Hide", true, None));
     let _ = m.append(&PredefinedMenuItem::separator());
-    for e in &st.entries {
+    for e in &st.profiles {
         let _ = m.append(&CheckMenuItem::with_id(e.id.as_str(), &e.label, true, e.checked, None));
     }
-    if !st.entries.is_empty() {
+    if !st.profiles.is_empty() {
+        let _ = m.append(&PredefinedMenuItem::separator());
+    }
+    for s in &st.servers {
+        let sub = Submenu::new(&s.label, true);
+        let _ = sub.append(&CheckMenuItem::with_id(format!("s:{}", s.host), "All", true, s.checked, None));
+        let _ = sub.append(&PredefinedMenuItem::separator());
+        for e in &s.items {
+            let _ = sub.append(&CheckMenuItem::with_id(e.id.as_str(), &e.label, true, e.checked, None));
+        }
+        let _ = m.append(&sub);
+    }
+    if !st.servers.is_empty() {
         let _ = m.append(&PredefinedMenuItem::separator());
     }
     let _ = m.append(&MenuItem::with_id("quit", "Quit", true, None));
@@ -188,6 +215,7 @@ mod tests {
         assert!(matches!(parse_action(&format!("f:{id}")), Some(TrayAction::ToggleForward(x)) if x == id));
         assert!(matches!(parse_action(&format!("g:{id}")), Some(TrayAction::ToggleGroup(x)) if x == id));
         assert!(matches!(parse_action(&format!("p:{id}")), Some(TrayAction::ToggleProfile(x)) if x == id));
+        assert!(matches!(parse_action("s:user@host:2222"), Some(TrayAction::ToggleServer(h)) if h == "user@host:2222"));
         assert!(matches!(parse_action("quit"), Some(TrayAction::Quit)));
         assert!(parse_action("x:nope").is_none());
     }

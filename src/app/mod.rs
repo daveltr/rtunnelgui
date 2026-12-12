@@ -327,6 +327,7 @@ pub struct App {
     profile_draft: Option<profiles::ProfileDraft>,
     confirm_delete: Option<Uuid>,
     confirm_delete_group: Option<Uuid>,
+    confirm_delete_host: Option<String>,
     confirm_clear_history: bool,
     show_hosts: bool,
     host_filter: String,
@@ -412,6 +413,7 @@ impl App {
             profile_draft: None,
             confirm_delete: None,
             confirm_delete_group: None,
+            confirm_delete_host: None,
             confirm_clear_history: false,
             show_hosts: false,
             host_filter: String::new(),
@@ -708,17 +710,39 @@ impl App {
         std::process::exit(0)
     }
 
+    /// Forward ids on one SSH host: standalone forwards, then group ports.
+    fn host_forward_ids(&self, host: &str) -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = self.forwards.iter().filter(|f| f.ssh_host == host).map(|f| f.id).collect();
+        ids.extend(self.groups.iter().filter(|g| g.ssh_host == host).flat_map(Group::forwards).map(|f| f.id));
+        ids
+    }
+
     fn tray_state(&self) -> TrayState {
-        let mut entries: Vec<tray::Entry> =
-            self.forwards.iter().map(|f| tray::Entry { id: format!("f:{}", f.id), label: f.name.clone(), checked: self.active(f.id) }).collect();
-        entries.extend(self.groups.iter().map(|g| tray::Entry {
-            id: format!("g:{}", g.id),
-            label: format!("★ {} ({} ports)", g.name, g.ports.len()),
-            checked: self.group_active(g.id),
-        }));
-        entries.extend(self.profiles.iter().map(|p| tray::Entry { id: format!("p:{}", p.id), label: format!("▶ {}", p.name), checked: self.profile_active(p.id) }));
+        // Servers in order of first appearance.
+        let mut hosts: Vec<&str> = vec![];
+        for h in self.forwards.iter().map(|f| f.ssh_host.as_str()).chain(self.groups.iter().map(|g| g.ssh_host.as_str())) {
+            if !hosts.contains(&h) {
+                hosts.push(h);
+            }
+        }
+        let servers = hosts
+            .into_iter()
+            .map(|host| {
+                let ids = self.host_forward_ids(host);
+                let running = ids.iter().filter(|i| self.active(**i)).count();
+                let mut items: Vec<tray::Entry> =
+                    self.forwards.iter().filter(|f| f.ssh_host == host).map(|f| tray::Entry { id: format!("f:{}", f.id), label: f.name.clone(), checked: self.active(f.id) }).collect();
+                items.extend(self.groups.iter().filter(|g| g.ssh_host == host).map(|g| tray::Entry {
+                    id: format!("g:{}", g.id),
+                    label: format!("★ {} ({} ports)", g.name, g.ports.len()),
+                    checked: self.group_active(g.id),
+                }));
+                tray::Server { host: host.to_string(), label: format!("{host}  ({running}/{})", ids.len()), checked: running > 0, items }
+            })
+            .collect();
+        let profiles = self.profiles.iter().map(|p| tray::Entry { id: format!("p:{}", p.id), label: format!("▶ {}", p.name), checked: self.profile_active(p.id) }).collect();
         let active = self.status.values().filter(|s| matches!(s, Status::Running { .. })).count();
-        tray::TrayState { entries, active }
+        tray::TrayState { profiles, servers, active }
     }
 
     // ---- events --------------------------------------------------------------------------
@@ -768,6 +792,17 @@ impl App {
                             self.stop_profile(id)
                         } else {
                             self.start_profile(id)
+                        }
+                    }
+                    TrayAction::ToggleServer(host) => {
+                        let ids = self.host_forward_ids(&host);
+                        let any = ids.iter().any(|i| self.active(*i));
+                        for id in ids {
+                            if any {
+                                self.stop_tunnel(id);
+                            } else {
+                                self.start(id);
+                            }
                         }
                     }
                     TrayAction::Quit => self.quit(),
@@ -864,6 +899,7 @@ impl eframe::App for App {
         });
         self.draft_window(&ctx);
         self.delete_window(&ctx);
+        self.delete_host_window(&ctx);
         self.group_window(&ctx);
         self.profile_window(&ctx);
         self.delete_group_window(&ctx);
