@@ -39,6 +39,115 @@ fn identity_row(ui: &mut egui::Ui, field: &mut String) {
     });
 }
 
+/// Ready-to-paste `ssh` command for the draft, or the parse error.
+fn command_preview(ui: &mut egui::Ui, parsed: &Result<Forward, String>) {
+    match parsed {
+        Ok(f) => {
+            let config = ssh_config::dir().map(|d| format!("-F \"{}\" ", d.join("config").display())).unwrap_or_default();
+            let cmd = format!("ssh {config}{}", tunnel::build_args(f).join(" "));
+            ui.label("Command:");
+            ui.add(egui::Label::new(RichText::new(&cmd).monospace()).wrap());
+            if ui.small_button("Copy").clicked() {
+                // The pasted command needs the config copy to exist, even before the first start.
+                if let Err(e) = ssh_config::dir().and_then(|d| ssh_config::write(&d)) {
+                    tracing::warn!("cannot prepare ssh config: {e:#}");
+                }
+                ui.ctx().copy_text(cmd);
+            }
+        }
+        Err(e) => {
+            ui.colored_label(Color32::LIGHT_RED, e);
+        }
+    }
+}
+
+/// Collapsing "Advanced" fields of the forward dialog.
+fn advanced_section(ui: &mut egui::Ui, d: &mut Draft, targets: &[(String, u16)]) {
+    egui::CollapsingHeader::new("Advanced").id_salt(("adv", d.id)).default_open(!d.is_new).show(ui, |ui| {
+        egui::Grid::new("draft_adv").num_columns(2).show(ui, |ui| {
+            ui.label("Name");
+            let auto = d.auto_name();
+            ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(auto));
+            ui.end_row();
+            ui.label("Bind address");
+            ui.add(egui::TextEdit::singleline(&mut d.bind_addr).hint_text("127.0.0.1"));
+            ui.end_row();
+            if d.kind != Kind::Dynamic {
+                ui.label("Target host");
+                ui.horizontal(|ui| {
+                    ui.text_edit_singleline(&mut d.target_host);
+                    ui.menu_button("▾", |ui| {
+                        egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                            if targets.is_empty() {
+                                ui.label("no previous targets");
+                            }
+                            for (h, p) in targets {
+                                if ui.button(format!("{h}:{p}")).clicked() {
+                                    d.target_host = h.clone();
+                                    let local = d.port.split(':').next().unwrap_or_default().trim();
+                                    d.port = match local.parse::<u16>() {
+                                        Ok(l) => port_text(l, Some(*p)),
+                                        Err(_) => p.to_string(),
+                                    };
+                                    ui.close();
+                                }
+                            }
+                        });
+                    });
+                });
+                ui.end_row();
+            }
+            ui.label("SSH port");
+            ui.add(egui::TextEdit::singleline(&mut d.ssh_port).desired_width(70.0).hint_text("22"));
+            ui.end_row();
+            ui.label("Identity file");
+            identity_row(ui, &mut d.identity);
+            ui.end_row();
+            ui.label("Extra options");
+            ui.add(egui::TextEdit::singleline(&mut d.extra_opts).hint_text("-J bastion"));
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut d.auto_reconnect, "Reconnect automatically");
+            ui.end_row();
+            ui.label("");
+            ui.checkbox(&mut d.auto_start, "Start on launch");
+            ui.end_row();
+        });
+    });
+}
+
+/// Gear menu of a Local forward: open in browser, copy address / connection string.
+fn forward_menu(ui: &mut egui::Ui, f: &Forward, active: bool) {
+    egui::containers::menu::MenuButton::from_button(egui::Button::new("⚙").frame(false)).ui(ui, |ui| {
+        egui::containers::menu::MenuButton::from_button(egui::Button::new("⚙").frame(false)).ui(ui, |ui| {
+            let web = service::detect(f.target_port).map_or(true, |s| s.web);
+            if web && ui.add_enabled(active, egui::Button::new("Open in browser")).clicked() {
+                open_external(f.url());
+                ui.close();
+            }
+            if let Some(cs) = service::connection_string(f) {
+                if ui.button("Copy connection string").clicked() {
+                    ui.ctx().copy_text(cs);
+                    ui.close();
+                }
+            }
+            if ui.button("Copy address").clicked() {
+                ui.ctx().copy_text(f.local_addr());
+                ui.close();
+            }
+        });
+    });
+}
+
+/// What the user clicked in the forwards list this frame; applied after drawing.
+#[derive(Default)]
+struct Clicks {
+    action: Option<(&'static str, Uuid)>,
+    /// (start?, ssh host)
+    host_action: Option<(bool, String)>,
+    delete_host: Option<String>,
+}
+
 impl App {
     pub(super) fn groups_section(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -107,9 +216,6 @@ impl App {
         });
         ui.add_space(6.0);
 
-        let mut action: Option<(&str, Uuid)> = None;
-        let mut host_action: Option<(bool, String)> = None; // (start?, ssh host)
-        let mut delete_host: Option<String> = None;
         // Servers in order of first appearance.
         let mut servers: Vec<&str> = vec![];
         for f in &self.forwards {
@@ -117,105 +223,9 @@ impl App {
                 servers.push(&f.ssh_host);
             }
         }
+        let mut out = Clicks::default();
         for host in servers {
-            let fwds: Vec<&Forward> = self.forwards_on(host).collect();
-            let st = |f: &Forward| self.status.get(&f.id).cloned().unwrap_or(Status::Stopped);
-            let running = fwds.iter().filter(|f| matches!(st(f), Status::Running { .. })).count();
-            let active = fwds.iter().filter(|f| is_active(&st(f))).count();
-            let failed = fwds.iter().any(|f| matches!(st(f), Status::Failed(_)));
-            let dead = fwds.iter().filter(|f| self.no_listener(f.id)).count();
-            let id = ui.make_persistent_id(("server", host));
-            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
-                .show_header(ui, |ui| {
-                    let color = rollup_color(running, active, fwds.len(), failed, dead > 0);
-                    ui.strong(host);
-                    ui.label(RichText::new("●").color(color)).on_hover_text(format!("{running}/{} running", fwds.len()));
-                    // Per-server menu; more server-level items can go here later.
-                    egui::containers::menu::MenuButton::from_button(egui::Button::new("⚙").frame(false)).ui(ui, |ui| {
-                        if active < fwds.len() && ui.button("▶ Start all").clicked() {
-                            host_action = Some((true, host.to_string()));
-                            ui.close();
-                        }
-                        if active > 0 && ui.button("■ Stop all").clicked() {
-                            host_action = Some((false, host.to_string()));
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui.button("Delete all forwards…").clicked() {
-                            delete_host = Some(host.to_string());
-                            ui.close();
-                        }
-                    });
-                    ui.label(format!("({running}/{} running)", fwds.len()));
-                    if let Some(l) = self.latency_label(host) {
-                        ui.weak(l).on_hover_text("TCP connect time to the SSH server");
-                    }
-                    if dead > 0 {
-                        ui.colored_label(WARN_COLOR, format!("⚠ {dead} without listener"));
-                    }
-                })
-                .body(|ui| {
-                    egui::Grid::new(("fwds", host)).striped(true).num_columns(4).show(ui, |ui| {
-                        for f in &fwds {
-                            let stt = st(f);
-                            let dead = self.no_listener(f.id);
-                            let (color, tip) = match &stt {
-                                Status::Stopped => (Color32::GRAY, "stopped".to_string()),
-                                Status::Starting => (Color32::YELLOW, "starting".into()),
-                                Status::Reconnecting { attempt } => (Color32::YELLOW, format!("reconnecting (attempt {attempt})")),
-                                Status::Running { .. } if dead => (WARN_COLOR, format!("running, but nothing is listening at {}:{}", f.target_host, f.target_port)),
-                                Status::Running { pid, since } => (Color32::GREEN, format!("running (pid {pid}) since {}", since.format("%H:%M:%S"))),
-                                Status::Failed(e) => (Color32::RED, e.clone()),
-                            };
-                            ui.label(RichText::new("●").color(color)).on_hover_text(tip);
-                            ui.label(&f.name);
-                            ui.horizontal(|ui| {
-                                ui.label(f.spec());
-                                if let Some(s) = service::detect(f.target_port).filter(|_| f.kind == Kind::Local) {
-                                    ui.weak(format!("[{}]", s.name));
-                                }
-                                if dead {
-                                    ui.colored_label(WARN_COLOR, "⚠ no listener at target");
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                if is_active(&stt) {
-                                    if ui.button("Stop").clicked() {
-                                        action = Some(("stop", f.id));
-                                    }
-                                } else if ui.button("Start").clicked() {
-                                    action = Some(("start", f.id));
-                                }
-                                if ui.button("Edit").clicked() {
-                                    action = Some(("edit", f.id));
-                                }
-                                if ui.button("Delete").clicked() {
-                                    action = Some(("delete", f.id));
-                                }
-                                if f.kind == Kind::Local {
-                                    egui::containers::menu::MenuButton::from_button(egui::Button::new("⚙").frame(false)).ui(ui, |ui| {
-                                        let web = service::detect(f.target_port).map_or(true, |s| s.web);
-                                        if web && ui.add_enabled(is_active(&stt), egui::Button::new("Open in browser")).clicked() {
-                                            open_external(f.url());
-                                            ui.close();
-                                        }
-                                        if let Some(cs) = service::connection_string(f) {
-                                            if ui.button("Copy connection string").clicked() {
-                                                ui.ctx().copy_text(cs);
-                                                ui.close();
-                                            }
-                                        }
-                                        if ui.button("Copy address").clicked() {
-                                            ui.ctx().copy_text(f.local_addr());
-                                            ui.close();
-                                        }
-                                    });
-                                }
-                            });
-                            ui.end_row();
-                        }
-                    });
-                });
+            self.server_section(ui, host, &mut out);
         }
 
         // Failed forwards: show the error under the table so it's readable, not hover-only.
@@ -225,10 +235,10 @@ impl App {
             }
         }
 
-        if delete_host.is_some() {
-            self.confirm_delete_host = delete_host;
+        if out.delete_host.is_some() {
+            self.confirm_delete_host = out.delete_host;
         }
-        if let Some((start, host)) = host_action {
+        if let Some((start, host)) = out.host_action {
             let ids: Vec<Uuid> = self.forwards_on(&host).map(|f| f.id).collect();
             for id in ids {
                 match (start, self.active(id)) {
@@ -238,7 +248,7 @@ impl App {
                 }
             }
         }
-        match action {
+        match out.action {
             Some(("start", id)) => self.start(id),
             Some(("stop", id)) => self.stop_tunnel(id),
             Some(("edit", id)) => self.draft = self.forward(id).map(Draft::from),
@@ -247,17 +257,103 @@ impl App {
         }
     }
 
+    /// One server: collapsing header (status dot, gear menu, summary) and its forwards table.
+    fn server_section(&self, ui: &mut egui::Ui, host: &str, out: &mut Clicks) {
+        let fwds: Vec<&Forward> = self.forwards_on(host).collect();
+        let st = |f: &Forward| self.status.get(&f.id).cloned().unwrap_or(Status::Stopped);
+        let running = fwds.iter().filter(|f| matches!(st(f), Status::Running { .. })).count();
+        let active = fwds.iter().filter(|f| is_active(&st(f))).count();
+        let failed = fwds.iter().any(|f| matches!(st(f), Status::Failed(_)));
+        let dead = fwds.iter().filter(|f| self.no_listener(f.id)).count();
+        let id = ui.make_persistent_id(("server", host));
+        egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+            .show_header(ui, |ui| {
+                let color = rollup_color(running, active, fwds.len(), failed, dead > 0);
+                ui.strong(host);
+                ui.label(RichText::new("●").color(color)).on_hover_text(format!("{running}/{} running", fwds.len()));
+                // Per-server menu; more server-level items can go here later.
+                egui::containers::menu::MenuButton::from_button(egui::Button::new("⚙").frame(false)).ui(ui, |ui| {
+                    if active < fwds.len() && ui.button("▶ Start all").clicked() {
+                        out.host_action = Some((true, host.to_string()));
+                        ui.close();
+                    }
+                    if active > 0 && ui.button("■ Stop all").clicked() {
+                        out.host_action = Some((false, host.to_string()));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Delete all forwards…").clicked() {
+                        out.delete_host = Some(host.to_string());
+                        ui.close();
+                    }
+                });
+                ui.label(format!("({running}/{} running)", fwds.len()));
+                if let Some(l) = self.latency_label(host) {
+                    ui.weak(l).on_hover_text("TCP connect time to the SSH server");
+                }
+                if dead > 0 {
+                    ui.colored_label(WARN_COLOR, format!("⚠ {dead} without listener"));
+                }
+            })
+            .body(|ui| {
+                egui::Grid::new(("fwds", host)).striped(true).num_columns(4).show(ui, |ui| {
+                    for f in &fwds {
+                        self.forward_row(ui, f, out);
+                        ui.end_row();
+                    }
+                });
+            });
+    }
+
+    fn forward_row(&self, ui: &mut egui::Ui, f: &Forward, out: &mut Clicks) {
+            let stt = self.status.get(&f.id).cloned().unwrap_or(Status::Stopped);
+            let dead = self.no_listener(f.id);
+            let (color, tip) = match &stt {
+                Status::Stopped => (Color32::GRAY, "stopped".to_string()),
+                Status::Starting => (Color32::YELLOW, "starting".into()),
+                Status::Reconnecting { attempt } => (Color32::YELLOW, format!("reconnecting (attempt {attempt})")),
+                Status::Running { .. } if dead => (WARN_COLOR, format!("running, but nothing is listening at {}:{}", f.target_host, f.target_port)),
+                Status::Running { pid, since } => (Color32::GREEN, format!("running (pid {pid}) since {}", since.format("%H:%M:%S"))),
+                Status::Failed(e) => (Color32::RED, e.clone()),
+            };
+            ui.label(RichText::new("●").color(color)).on_hover_text(tip);
+            ui.label(&f.name);
+            ui.horizontal(|ui| {
+                ui.label(f.spec());
+                if let Some(s) = service::detect(f.target_port).filter(|_| f.kind == Kind::Local) {
+                    ui.weak(format!("[{}]", s.name));
+                }
+                if dead {
+                    ui.colored_label(WARN_COLOR, "⚠ no listener at target");
+                }
+            });
+            ui.horizontal(|ui| {
+                if is_active(&stt) {
+                    if ui.button("Stop").clicked() {
+                        out.action = Some(("stop", f.id));
+                    }
+                } else if ui.button("Start").clicked() {
+                    out.action = Some(("start", f.id));
+                }
+                if ui.button("Edit").clicked() {
+                    out.action = Some(("edit", f.id));
+                }
+                if ui.button("Delete").clicked() {
+                    out.action = Some(("delete", f.id));
+                }
+                if f.kind == Kind::Local {
+                    forward_menu(ui, f, is_active(&stt));
+                }
+            });
+    }
+
     /// Latest forwards first: history, then the saved list.
     fn recent_forwards(&self) -> impl Iterator<Item = &Forward> {
         self.history.iter().rev().map(|e| &e.forward).chain(self.forwards.iter().rev())
     }
 
-    pub(super) fn draft_window(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.draft.take() else { return };
-        let hosts = self.all_hosts();
-        let targets = self.targets();
-        // New forward, host just picked: seed the advanced fields from the last forward to that host.
-        let host = d.ssh_host.trim().to_string();
+    /// New forward, host just picked: seed the advanced fields from the last forward to that host.
+    fn inherit_from_last(&self, d: &mut Draft, host: &str) {
         if d.is_new && host != d.inherited_for {
             if let Some(f) = self.recent_forwards().find(|f| f.ssh_host == host) {
                 d.ssh_port = f.ssh_port.map(|p| p.to_string()).unwrap_or_default();
@@ -265,9 +361,12 @@ impl App {
                 d.extra_opts = f.extra_opts.join(" ");
                 d.auto_reconnect = f.auto_reconnect;
             }
-            d.inherited_for = host.clone();
+            d.inherited_for = host.to_string();
         }
-        // Ports already used with this host and type: one click fills the Port field.
+    }
+
+    /// Ports already used with this host and type: one click fills the Port field.
+    fn port_chips(&self, d: &Draft, host: &str) -> Vec<String> {
         let mut chips: Vec<String> = vec![];
         if !host.is_empty() {
             for f in self.recent_forwards().filter(|f| f.ssh_host == host && f.kind == d.kind) {
@@ -278,6 +377,28 @@ impl App {
             }
             chips.truncate(8);
         }
+        chips
+    }
+
+    /// Insert or replace a saved forward.
+    fn upsert_forward(&mut self, f: Forward) {
+        match self.forwards.iter_mut().find(|x| x.id == f.id) {
+            Some(slot) => *slot = f,
+            None => {
+                self.status.insert(f.id, Status::Stopped);
+                self.forwards.push(f);
+            }
+        }
+        self.save();
+    }
+
+    pub(super) fn draft_window(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.draft.take() else { return };
+        let hosts = self.all_hosts();
+        let targets = self.targets();
+        let host = d.ssh_host.trim().to_string();
+        self.inherit_from_last(&mut d, &host);
+        let chips = self.port_chips(&d, &host);
         let mut open = true;
         let (mut save, mut cancel) = (false, false);
         egui::Window::new(if d.is_new { "Add forward" } else { "Edit forward" }).open(&mut open).collapsible(false).show(ctx, |ui| {
@@ -339,76 +460,9 @@ impl App {
             }
 
             ui.separator();
-            match &parsed {
-                Ok(f) => {
-                    let config = ssh_config::dir().map(|d| format!("-F \"{}\" ", d.join("config").display())).unwrap_or_default();
-                    let cmd = format!("ssh {config}{}", tunnel::build_args(f).join(" "));
-                    ui.label("Command:");
-                    ui.add(egui::Label::new(RichText::new(&cmd).monospace()).wrap());
-                    if ui.small_button("Copy").clicked() {
-                        // The pasted command needs the config copy to exist, even before the first start.
-                        if let Err(e) = ssh_config::dir().and_then(|d| ssh_config::write(&d)) {
-                            tracing::warn!("cannot prepare ssh config: {e:#}");
-                        }
-                        ctx.copy_text(cmd);
-                    }
-                }
-                Err(e) => {
-                    ui.colored_label(Color32::LIGHT_RED, e);
-                }
-            }
+            command_preview(ui, &parsed);
 
-            egui::CollapsingHeader::new("Advanced").id_salt(("adv", d.id)).default_open(!d.is_new).show(ui, |ui| {
-                egui::Grid::new("draft_adv").num_columns(2).show(ui, |ui| {
-                    ui.label("Name");
-                    let auto = d.auto_name();
-                    ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(auto));
-                    ui.end_row();
-                    ui.label("Bind address");
-                    ui.add(egui::TextEdit::singleline(&mut d.bind_addr).hint_text("127.0.0.1"));
-                    ui.end_row();
-                    if d.kind != Kind::Dynamic {
-                        ui.label("Target host");
-                        ui.horizontal(|ui| {
-                            ui.text_edit_singleline(&mut d.target_host);
-                            ui.menu_button("▾", |ui| {
-                                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                                    if targets.is_empty() {
-                                        ui.label("no previous targets");
-                                    }
-                                    for (h, p) in &targets {
-                                        if ui.button(format!("{h}:{p}")).clicked() {
-                                            d.target_host = h.clone();
-                                            let local = d.port.split(':').next().unwrap_or_default().trim();
-                                            d.port = match local.parse::<u16>() {
-                                                Ok(l) => port_text(l, Some(*p)),
-                                                Err(_) => p.to_string(),
-                                            };
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            });
-                        });
-                        ui.end_row();
-                    }
-                    ui.label("SSH port");
-                    ui.add(egui::TextEdit::singleline(&mut d.ssh_port).desired_width(70.0).hint_text("22"));
-                    ui.end_row();
-                    ui.label("Identity file");
-                    identity_row(ui, &mut d.identity);
-                    ui.end_row();
-                    ui.label("Extra options");
-                    ui.add(egui::TextEdit::singleline(&mut d.extra_opts).hint_text("-J bastion"));
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut d.auto_reconnect, "Reconnect automatically");
-                    ui.end_row();
-                    ui.label("");
-                    ui.checkbox(&mut d.auto_start, "Start on launch");
-                    ui.end_row();
-                });
-            });
+            advanced_section(ui, &mut d, &targets);
             ui.horizontal(|ui| {
                 save = ui.add_enabled(parsed.is_ok(), egui::Button::new("Save")).clicked();
                 cancel = ui.button("Cancel").clicked();
@@ -417,14 +471,7 @@ impl App {
 
         if save {
             if let Ok(f) = d.to_forward(&self.forwards) {
-                match self.forwards.iter_mut().find(|x| x.id == f.id) {
-                    Some(slot) => *slot = f,
-                    None => {
-                        self.status.insert(f.id, Status::Stopped);
-                        self.forwards.push(f);
-                    }
-                }
-                self.save();
+                self.upsert_forward(f);
                 return;
             }
         }
