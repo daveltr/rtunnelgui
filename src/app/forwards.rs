@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use super::settings_tab::open_external;
 use super::drafts::{port_text, Draft, GroupDraft};
-use super::{is_active, rollup_color, App, WARN_COLOR};
+use super::{is_active, rollup_color, App, PendingDelete, WARN_COLOR};
 use crate::hosts::KnownHost;
 use crate::model::{Forward, Group, Kind, Status};
 use crate::{ports, service, ssh_config, tunnel};
@@ -199,7 +199,7 @@ impl App {
             Some(("start", id)) => self.start_group(id),
             Some(("stop", id)) => self.stop_group(id),
             Some(("edit", id)) => self.group_draft = self.groups.iter().find(|g| g.id == id).map(GroupDraft::from),
-            Some(("delete", id)) => self.confirm_delete_group = Some(id),
+            Some(("delete", id)) => self.confirm_delete = Some(PendingDelete::Group(id)),
             _ => {}
         }
     }
@@ -235,8 +235,8 @@ impl App {
             }
         }
 
-        if out.delete_host.is_some() {
-            self.confirm_delete_host = out.delete_host;
+        if let Some(h) = out.delete_host {
+            self.confirm_delete = Some(PendingDelete::Host(h));
         }
         if let Some((start, host)) = out.host_action {
             let ids: Vec<Uuid> = self.forwards_on(&host).map(|f| f.id).collect();
@@ -252,7 +252,7 @@ impl App {
             Some(("start", id)) => self.start(id),
             Some(("stop", id)) => self.stop_tunnel(id),
             Some(("edit", id)) => self.draft = self.forward(id).map(Draft::from),
-            Some(("delete", id)) => self.confirm_delete = Some(id),
+            Some(("delete", id)) => self.confirm_delete = Some(PendingDelete::Forward(id)),
             _ => {}
         }
     }
@@ -557,7 +557,7 @@ impl App {
     }
 
     pub(super) fn delete_window(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.confirm_delete else { return };
+        let Some(PendingDelete::Forward(id)) = self.confirm_delete.clone() else { return };
         let name = self.forward(id).map(|f| f.name.clone()).unwrap_or_default();
         let mut close = false;
         egui::Window::new("Delete forward").collapsible(false).resizable(false).show(ctx, |ui| {
@@ -579,7 +579,7 @@ impl App {
     }
 
     pub(super) fn delete_host_window(&mut self, ctx: &egui::Context) {
-        let Some(host) = self.confirm_delete_host.clone() else { return };
+        let Some(PendingDelete::Host(host)) = self.confirm_delete.clone() else { return };
         let ids: Vec<Uuid> = self.forwards_on(&host).map(|f| f.id).collect();
         let mut close = false;
         egui::Window::new("Delete all forwards").collapsible(false).resizable(false).show(ctx, |ui| {
@@ -598,14 +598,14 @@ impl App {
             });
         });
         if close {
-            self.confirm_delete_host = None;
+            self.confirm_delete = None;
         }
     }
 
     pub(super) fn delete_group_window(&mut self, ctx: &egui::Context) {
-        let Some(id) = self.confirm_delete_group else { return };
+        let Some(PendingDelete::Group(id)) = self.confirm_delete.clone() else { return };
         let Some(g) = self.groups.iter().find(|g| g.id == id).cloned() else {
-            self.confirm_delete_group = None;
+            self.confirm_delete = None;
             return;
         };
         let mut close = false;
@@ -620,7 +620,7 @@ impl App {
             });
         });
         if close {
-            self.confirm_delete_group = None;
+            self.confirm_delete = None;
         }
     }
 

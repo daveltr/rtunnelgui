@@ -99,6 +99,15 @@ fn notify(title: String, body: String) {
     });
 }
 
+/// What the delete dialog is asking about.
+#[derive(Clone)]
+enum PendingDelete {
+    Forward(Uuid),
+    Group(Uuid),
+    /// All standalone forwards on an SSH host.
+    Host(String),
+}
+
 pub struct App {
     rx: Receiver<AppEvent>,
     manager: TunnelManager,
@@ -128,9 +137,8 @@ pub struct App {
     group_draft: Option<GroupDraft>,
     profiles: Vec<Profile>,
     profile_draft: Option<profiles::ProfileDraft>,
-    confirm_delete: Option<Uuid>,
-    confirm_delete_group: Option<Uuid>,
-    confirm_delete_host: Option<String>,
+    /// Open delete confirmation, if any (one at a time).
+    confirm_delete: Option<PendingDelete>,
     confirm_clear_history: bool,
     show_hosts: bool,
     host_filter: String,
@@ -215,8 +223,6 @@ impl App {
             profiles,
             profile_draft: None,
             confirm_delete: None,
-            confirm_delete_group: None,
-            confirm_delete_host: None,
             confirm_clear_history: false,
             show_hosts: false,
             host_filter: String::new(),
