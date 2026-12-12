@@ -35,6 +35,8 @@ pub enum AppEvent {
     Tray(TrayAction),
     /// Far-end probe result: `Some(true)` listener found, `Some(false)` none, `None` could not tell.
     Health { id: Uuid, ok: Option<bool> },
+    /// Connect time to an SSH server in ms, `None` if unreachable.
+    Latency { host: String, ms: Option<u32> },
 }
 
 /// Channel sender + repaint handle: a hidden window never repaints on its own.
@@ -311,6 +313,8 @@ pub struct App {
     /// Consecutive probes that found no listener at the far end, per running forward.
     misses: HashMap<Uuid, u8>,
     probing: HashSet<Uuid>,
+    /// SSH host (as typed in the forward) → last connect time in ms.
+    latency: HashMap<String, u32>,
     next_probe: Instant,
     bus: Bus,
     due: HashMap<Uuid, Instant>,
@@ -396,6 +400,7 @@ impl App {
             attempts: HashMap::new(),
             misses: HashMap::new(),
             probing: HashSet::new(),
+            latency: HashMap::new(),
             next_probe: Instant::now(),
             due: HashMap::new(),
             tray,
@@ -641,14 +646,22 @@ impl App {
     fn run_health(&mut self, ctx: &egui::Context) {
         let running: Vec<Forward> = self.status.iter().filter(|(_, s)| matches!(s, Status::Running { .. })).filter_map(|(id, _)| self.find_forward(*id)).collect();
         self.misses.retain(|id, _| running.iter().any(|f| f.id == *id));
+        self.latency.retain(|h, _| running.iter().any(|f| &f.ssh_host == h));
         let secs = self.settings.health_interval_secs;
         if secs == 0 {
             self.misses.clear();
+            self.latency.clear();
             return;
         }
         let now = Instant::now();
         if now >= self.next_probe {
             self.next_probe = now + Duration::from_secs(secs.max(5) as u64);
+            let mut seen = HashSet::new();
+            for f in running.iter().filter(|f| seen.insert(f.ssh_host.clone())) {
+                let (host, port) = self.ssh_endpoint(f);
+                let (bus, alias) = (self.bus.clone(), f.ssh_host.clone());
+                std::thread::spawn(move || bus.send(AppEvent::Latency { host: alias, ms: crate::health::latency(&host, port) }));
+            }
             for f in running {
                 if self.probing.insert(f.id) {
                     let bus = self.bus.clone();
@@ -657,6 +670,19 @@ impl App {
             }
         }
         ctx.request_repaint_after(self.next_probe.saturating_duration_since(now));
+    }
+
+    /// Where to reach the SSH server of a forward: the resolved config entry if known, else the typed host.
+    fn ssh_endpoint(&self, f: &Forward) -> (String, u16) {
+        if let Some(h) = self.hosts.iter().find(|h| h.alias == f.ssh_host) {
+            return (h.hostname.clone(), f.ssh_port.unwrap_or(h.port));
+        }
+        let host = f.ssh_host.rsplit('@').next().unwrap_or(&f.ssh_host).to_string();
+        (host, f.ssh_port.unwrap_or(22))
+    }
+
+    pub(super) fn latency_label(&self, host: &str) -> Option<String> {
+        self.latency.get(host).map(|ms| format!("{ms} ms"))
     }
 
     /// Running, but the last probes found nothing listening at the far end.
@@ -712,6 +738,14 @@ impl App {
                         None => {}
                     }
                 }
+                AppEvent::Latency { host, ms } => match ms {
+                    Some(ms) => {
+                        self.latency.insert(host, ms);
+                    }
+                    None => {
+                        self.latency.remove(&host);
+                    }
+                },
                 AppEvent::Tray(a) => match a {
                     TrayAction::ToggleWindow => self.set_visible(ctx, !self.window_visible),
                     TrayAction::Show => self.set_visible(ctx, true),

@@ -59,6 +59,9 @@ impl App {
                 ui.label(RichText::new("●").color(color));
                 ui.strong(&g.name);
                 ui.label(format!("{} — ports {} ({running}/{} running)", g.ssh_host, ports.join(", "), fwds.len()));
+                if let Some(l) = self.latency_label(&g.ssh_host) {
+                    ui.weak(l).on_hover_text("TCP connect time to the SSH server");
+                }
                 if !dead.is_empty() {
                     ui.colored_label(WARN_COLOR, format!("⚠ no listener at target: {}", dead.join(", ")));
                 }
@@ -126,6 +129,9 @@ impl App {
                     ui.label(RichText::new("●").color(color));
                     ui.strong(host);
                     ui.label(format!("({running}/{} running)", fwds.len()));
+                    if let Some(l) = self.latency_label(host) {
+                        ui.weak(l).on_hover_text("TCP connect time to the SSH server");
+                    }
                     if dead > 0 {
                         ui.colored_label(WARN_COLOR, format!("⚠ {dead} without listener"));
                     }

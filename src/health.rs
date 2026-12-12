@@ -15,6 +15,13 @@ fn connect(host: &str, port: u16) -> Option<TcpStream> {
     (host, port).to_socket_addrs().ok()?.find_map(|a| TcpStream::connect_timeout(&a, CONNECT_TIMEOUT).ok())
 }
 
+/// TCP connect time to the SSH server in ms; a cheap stand-in for tunnel latency.
+pub fn latency(host: &str, port: u16) -> Option<u32> {
+    let start = std::time::Instant::now();
+    connect(host, port)?;
+    Some(start.elapsed().as_millis() as u32)
+}
+
 /// `Some(true)`: a listener answers at the far end. `Some(false)`: nothing there. `None`: cannot tell.
 pub fn probe(f: &Forward) -> Option<bool> {
     probe_with(f, HOLD)
@@ -69,6 +76,13 @@ mod tests {
 
     fn free_port() -> u16 {
         TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    }
+
+    #[test]
+    fn latency_needs_a_listener() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        assert!(latency("127.0.0.1", l.local_addr().unwrap().port()).is_some());
+        assert_eq!(latency("127.0.0.1", free_port()), None);
     }
 
     #[test]
