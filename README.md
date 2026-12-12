@@ -7,6 +7,7 @@ A small cross-platform desktop app (Rust, egui) for managing SSH port forwards w
 ## Features
 
 - **Forwards:** local (`-L`), remote (`-R`) and dynamic (`-D`), with a live preview of the exact `ssh` command.
+- **Forwards list:** grouped by SSH server, with Start all / Stop all per server and an expander to start or stop one forward. The Add dialog asks for host first, then one Port field (`3000`, or `8080:80` for local:remote), offers ports you used with that host, and hides the rest under Advanced (prefilled from your last forward to that host).
 - **Favorite groups:** one server plus several ports (`3000 9002 80`, or `8080:80` for local:remote), started and stopped with one click. Each port is its own `ssh` process with its own status.
 - **Tray:** closing the window hides it; the tray menu starts/stops forwards and groups. Optional start-minimized and launch-at-login.
 - **Auto-reconnect:** exponential backoff from 1s to 60s, per forward or group.

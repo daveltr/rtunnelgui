@@ -1,8 +1,7 @@
 use eframe::egui::{self, Color32, RichText};
-use egui_extras::{Column, TableBuilder};
 use uuid::Uuid;
 
-use super::{is_active, App, Draft, GroupDraft};
+use super::{is_active, port_text, App, Draft, GroupDraft};
 use crate::hosts::KnownHost;
 use crate::model::{Forward, Group, Kind, Status};
 use crate::{ports, ssh_config, tunnel};
@@ -99,30 +98,39 @@ impl App {
         ui.add_space(6.0);
 
         let mut action: Option<(&str, Uuid)> = None;
-        TableBuilder::new(ui)
-            .striped(true)
-            .column(Column::exact(24.0))
-            .column(Column::auto().at_least(120.0))
-            .column(Column::remainder().at_least(240.0))
-            .column(Column::auto())
-            .header(20.0, |mut h| {
-                h.col(|_| {});
-                h.col(|ui| {
-                    ui.strong("Name");
-                });
-                h.col(|ui| {
-                    ui.strong("Forward");
-                });
-                h.col(|ui| {
-                    ui.strong("");
-                });
-            })
-            .body(|mut body| {
-                for f in &self.forwards {
-                    let st = self.status.get(&f.id).cloned().unwrap_or(Status::Stopped);
-                    body.row(26.0, |mut row| {
-                        row.col(|ui| {
-                            let (color, tip) = match &st {
+        let mut host_action: Option<(bool, String)> = None; // (start?, ssh host)
+        // Servers in order of first appearance.
+        let mut servers: Vec<&str> = vec![];
+        for f in &self.forwards {
+            if !servers.contains(&f.ssh_host.as_str()) {
+                servers.push(&f.ssh_host);
+            }
+        }
+        for host in servers {
+            let fwds: Vec<&Forward> = self.forwards.iter().filter(|f| f.ssh_host == host).collect();
+            let st = |f: &Forward| self.status.get(&f.id).cloned().unwrap_or(Status::Stopped);
+            let running = fwds.iter().filter(|f| matches!(st(f), Status::Running { .. })).count();
+            let active = fwds.iter().filter(|f| is_active(&st(f))).count();
+            let failed = fwds.iter().any(|f| matches!(st(f), Status::Failed(_)));
+            let id = ui.make_persistent_id(("server", host));
+            egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
+                .show_header(ui, |ui| {
+                    let color = if failed { Color32::RED } else if running == fwds.len() { Color32::GREEN } else if active > 0 { Color32::YELLOW } else { Color32::GRAY };
+                    ui.label(RichText::new("●").color(color));
+                    ui.strong(host);
+                    ui.label(format!("({running}/{} running)", fwds.len()));
+                    if active < fwds.len() && ui.button("Start all").clicked() {
+                        host_action = Some((true, host.to_string()));
+                    }
+                    if active > 0 && ui.button("Stop all").clicked() {
+                        host_action = Some((false, host.to_string()));
+                    }
+                })
+                .body(|ui| {
+                    egui::Grid::new(("fwds", host)).striped(true).num_columns(4).show(ui, |ui| {
+                        for f in &fwds {
+                            let stt = st(f);
+                            let (color, tip) = match &stt {
                                 Status::Stopped => (Color32::GRAY, "stopped".to_string()),
                                 Status::Starting => (Color32::YELLOW, "starting".into()),
                                 Status::Reconnecting { attempt } => (Color32::YELLOW, format!("reconnecting (attempt {attempt})")),
@@ -130,31 +138,28 @@ impl App {
                                 Status::Failed(e) => (Color32::RED, e.clone()),
                             };
                             ui.label(RichText::new("●").color(color)).on_hover_text(tip);
-                        });
-                        row.col(|ui| {
                             ui.label(&f.name);
-                        });
-                        row.col(|ui| {
                             ui.label(f.summary());
-                        });
-                        row.col(|ui| {
-                            if is_active(&st) {
-                                if ui.button("Stop").clicked() {
-                                    action = Some(("stop", f.id));
+                            ui.horizontal(|ui| {
+                                if is_active(&stt) {
+                                    if ui.button("Stop").clicked() {
+                                        action = Some(("stop", f.id));
+                                    }
+                                } else if ui.button("Start").clicked() {
+                                    action = Some(("start", f.id));
                                 }
-                            } else if ui.button("Start").clicked() {
-                                action = Some(("start", f.id));
-                            }
-                            if ui.button("Edit").clicked() {
-                                action = Some(("edit", f.id));
-                            }
-                            if ui.button("Delete").clicked() {
-                                action = Some(("delete", f.id));
-                            }
-                        });
+                                if ui.button("Edit").clicked() {
+                                    action = Some(("edit", f.id));
+                                }
+                                if ui.button("Delete").clicked() {
+                                    action = Some(("delete", f.id));
+                                }
+                            });
+                            ui.end_row();
+                        }
                     });
-                }
-            });
+                });
+        }
 
         // Failed forwards: show the error under the table so it's readable, not hover-only.
         for f in &self.forwards {
@@ -163,6 +168,16 @@ impl App {
             }
         }
 
+        if let Some((start, host)) = host_action {
+            let ids: Vec<Uuid> = self.forwards.iter().filter(|f| f.ssh_host == host).map(|f| f.id).collect();
+            for id in ids {
+                match (start, self.active(id)) {
+                    (true, false) => self.start(id),
+                    (false, true) => self.stop_tunnel(id),
+                    _ => {}
+                }
+            }
+        }
         match action {
             Some(("start", id)) => self.start(id),
             Some(("stop", id)) => self.stop_tunnel(id),
@@ -172,89 +187,93 @@ impl App {
         }
     }
 
+    /// Latest forwards first: history, then the saved list.
+    fn recent_forwards(&self) -> impl Iterator<Item = &Forward> {
+        self.history.iter().rev().map(|e| &e.forward).chain(self.forwards.iter().rev())
+    }
+
     pub(super) fn draft_window(&mut self, ctx: &egui::Context) {
         let Some(mut d) = self.draft.take() else { return };
         let hosts = self.all_hosts();
         let targets = self.targets();
+        // New forward, host just picked: seed the advanced fields from the last forward to that host.
+        let host = d.ssh_host.trim().to_string();
+        if d.is_new && host != d.inherited_for {
+            if let Some(f) = self.recent_forwards().find(|f| f.ssh_host == host) {
+                d.ssh_port = f.ssh_port.map(|p| p.to_string()).unwrap_or_default();
+                d.identity = f.identity.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                d.extra_opts = f.extra_opts.join(" ");
+                d.auto_reconnect = f.auto_reconnect;
+            }
+            d.inherited_for = host.clone();
+        }
+        // Ports already used with this host and type: one click fills the Port field.
+        let mut chips: Vec<String> = vec![];
+        if !host.is_empty() {
+            for f in self.recent_forwards().filter(|f| f.ssh_host == host && f.kind == d.kind) {
+                let t = port_text(f.bind_port, (f.kind != Kind::Dynamic).then_some(f.target_port));
+                if !chips.contains(&t) {
+                    chips.push(t);
+                }
+            }
+            chips.truncate(8);
+        }
         let mut open = true;
         let (mut save, mut cancel) = (false, false);
         egui::Window::new(if d.is_new { "Add forward" } else { "Edit forward" }).open(&mut open).collapsible(false).show(ctx, |ui| {
             egui::Grid::new("draft").num_columns(2).show(ui, |ui| {
-                ui.label("Name");
-                ui.text_edit_singleline(&mut d.name);
-                ui.end_row();
-                ui.label("Type");
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut d.kind, Kind::Local, "Local (-L)");
-                    ui.radio_value(&mut d.kind, Kind::Remote, "Remote (-R)");
-                    ui.radio_value(&mut d.kind, Kind::Dynamic, "Dynamic (-D)");
-                });
-                ui.end_row();
-                ui.label("Bind address");
-                ui.add(egui::TextEdit::singleline(&mut d.bind_addr).hint_text("127.0.0.1"));
-                ui.end_row();
-                ui.label("Bind port");
-                ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut d.bind_port).desired_width(70.0));
-                    if ui.button("Pick free").clicked() {
-                        if let Some(p) = ports::pick_free() {
-                            d.bind_port = p.to_string();
-                        }
-                    }
-                });
-                ui.end_row();
-                if d.kind != Kind::Dynamic {
-                    ui.label("Target host");
-                    ui.horizontal(|ui| {
-                        ui.text_edit_singleline(&mut d.target_host);
-                        ui.menu_button("▾", |ui| {
-                            egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                                if targets.is_empty() {
-                                    ui.label("no previous targets");
-                                }
-                                for (h, p) in &targets {
-                                    if ui.button(format!("{h}:{p}")).clicked() {
-                                        d.target_host = h.clone();
-                                        d.target_port = p.to_string();
-                                        ui.close();
-                                    }
-                                }
-                            });
-                        });
-                    });
-                    ui.end_row();
-                    ui.label("Target port");
-                    ui.add(egui::TextEdit::singleline(&mut d.target_port).desired_width(70.0));
-                    ui.end_row();
-                }
                 ui.label("SSH host");
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut d.ssh_host).hint_text("alias or user@host"));
                     host_menu(ui, &hosts, &mut d.ssh_host);
                 });
                 ui.end_row();
-                ui.label("SSH port");
-                ui.add(egui::TextEdit::singleline(&mut d.ssh_port).desired_width(70.0).hint_text("22"));
+                ui.label("Type");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut d.kind, Kind::Local, "Local -L");
+                    ui.selectable_value(&mut d.kind, Kind::Remote, "Remote -R");
+                    ui.selectable_value(&mut d.kind, Kind::Dynamic, "Dynamic -D");
+                });
                 ui.end_row();
-                ui.label("Identity file");
-                identity_row(ui, &mut d.identity);
-                ui.end_row();
-                ui.label("Extra options");
-                ui.add(egui::TextEdit::singleline(&mut d.extra_opts).hint_text("-J bastion"));
-                ui.end_row();
-                ui.label("");
-                ui.checkbox(&mut d.auto_start, "Start on launch");
-                ui.end_row();
-                ui.label("");
-                ui.checkbox(&mut d.auto_reconnect, "Reconnect automatically");
+                ui.label("Port");
+                ui.horizontal(|ui| {
+                    let hint = if d.kind == Kind::Dynamic { "1080" } else { "3000 or 8080:80" };
+                    ui.add(egui::TextEdit::singleline(&mut d.port).desired_width(110.0).hint_text(hint));
+                    if ui.button("Pick free").clicked() {
+                        if let Some(p) = ports::pick_free() {
+                            d.port = p.to_string();
+                        }
+                    }
+                });
                 ui.end_row();
             });
+            if d.kind != Kind::Dynamic {
+                ui.weak("One number forwards the same port on both sides; local:remote sets them apart.");
+            }
+            if !chips.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak("Used with this host:");
+                    for c in &chips {
+                        if ui.small_button(c).clicked() {
+                            d.port = c.clone();
+                        }
+                    }
+                });
+            }
 
             let parsed = d.to_forward(&self.forwards);
             if let Ok(f) = &parsed {
                 if f.kind != Kind::Remote {
-                    for w in self.conflicts(&[f.bind_port], &[f.id]) {
+                    let warnings = self.conflicts(&[f.bind_port], &[f.id]);
+                    for w in &warnings {
                         ui.colored_label(Color32::YELLOW, w);
+                    }
+                    if !warnings.is_empty() {
+                        if let Some(next) = (f.bind_port.saturating_add(1)..=u16::MAX).find(|p| !self.ports.iter().any(|x| x.port == *p)) {
+                            if ui.small_button(format!("Use {next}")).clicked() {
+                                d.port = port_text(next, (f.kind != Kind::Dynamic).then_some(f.target_port));
+                            }
+                        }
                     }
                 }
             }
@@ -278,6 +297,58 @@ impl App {
                     ui.colored_label(Color32::LIGHT_RED, e);
                 }
             }
+
+            egui::CollapsingHeader::new("Advanced").id_salt(("adv", d.id)).default_open(!d.is_new).show(ui, |ui| {
+                egui::Grid::new("draft_adv").num_columns(2).show(ui, |ui| {
+                    ui.label("Name");
+                    let auto = d.auto_name();
+                    ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(auto));
+                    ui.end_row();
+                    ui.label("Bind address");
+                    ui.add(egui::TextEdit::singleline(&mut d.bind_addr).hint_text("127.0.0.1"));
+                    ui.end_row();
+                    if d.kind != Kind::Dynamic {
+                        ui.label("Target host");
+                        ui.horizontal(|ui| {
+                            ui.text_edit_singleline(&mut d.target_host);
+                            ui.menu_button("▾", |ui| {
+                                egui::ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
+                                    if targets.is_empty() {
+                                        ui.label("no previous targets");
+                                    }
+                                    for (h, p) in &targets {
+                                        if ui.button(format!("{h}:{p}")).clicked() {
+                                            d.target_host = h.clone();
+                                            let local = d.port.split(':').next().unwrap_or_default().trim();
+                                            d.port = match local.parse::<u16>() {
+                                                Ok(l) => port_text(l, Some(*p)),
+                                                Err(_) => p.to_string(),
+                                            };
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                            });
+                        });
+                        ui.end_row();
+                    }
+                    ui.label("SSH port");
+                    ui.add(egui::TextEdit::singleline(&mut d.ssh_port).desired_width(70.0).hint_text("22"));
+                    ui.end_row();
+                    ui.label("Identity file");
+                    identity_row(ui, &mut d.identity);
+                    ui.end_row();
+                    ui.label("Extra options");
+                    ui.add(egui::TextEdit::singleline(&mut d.extra_opts).hint_text("-J bastion"));
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut d.auto_reconnect, "Reconnect automatically");
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(&mut d.auto_start, "Start on launch");
+                    ui.end_row();
+                });
+            });
             ui.horizontal(|ui| {
                 save = ui.add_enabled(parsed.is_ok(), egui::Button::new("Save")).clicked();
                 cancel = ui.button("Cancel").clicked();
