@@ -71,6 +71,10 @@ fn menu(st: &TrayState) -> Menu {
 
 fn apply(tray: &TrayIcon, st: &TrayState) {
     tray.set_menu(Some(Box::new(menu(st))));
+    // macOS: plain set_icon clears the template flag, and the icon would stop following light/dark mode.
+    #[cfg(target_os = "macos")]
+    tray.set_icon_with_as_template(Some(icon(st.active > 0)), true).ok();
+    #[cfg(not(target_os = "macos"))]
     tray.set_icon(Some(icon(st.active > 0))).ok();
     tray.set_tooltip(Some(match st.active {
         0 => "SSH Tunnel Manager".to_string(),
