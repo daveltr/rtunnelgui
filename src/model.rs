@@ -30,6 +30,16 @@ pub struct Forward {
 }
 
 impl Forward {
+    /// Short form for rows under a server header: the ssh spec without the flag, `R`/`D` prefix when not local.
+    pub fn spec(&self) -> String {
+        let bind = self.bind_addr.as_deref().map(|a| format!("{a}:")).unwrap_or_default();
+        match self.kind {
+            Kind::Local => format!("{bind}{}:{}:{}", self.bind_port, self.target_host, self.target_port),
+            Kind::Remote => format!("R {bind}{}:{}:{}", self.bind_port, self.target_host, self.target_port),
+            Kind::Dynamic => format!("D {bind}{}", self.bind_port),
+        }
+    }
+
     pub fn summary(&self) -> String {
         let bind = self.bind_addr.as_deref().map(|a| format!("{a}:")).unwrap_or_default();
         match self.kind {
@@ -177,6 +187,13 @@ mod tests {
         assert_eq!(a[0].id, b[0].id);
         assert_ne!(a[0].id, a[1].id);
         assert_eq!(a[1].summary(), "L 80 → localhost:80 via pluto");
+        assert_eq!(a[1].spec(), "80:localhost:80");
+        let mut r = a[1].clone();
+        r.kind = Kind::Remote;
+        assert_eq!(r.spec(), "R 80:localhost:80");
+        r.kind = Kind::Dynamic;
+        r.bind_addr = Some("127.0.0.1".into());
+        assert_eq!(r.spec(), "D 127.0.0.1:80");
     }
 
     #[test]

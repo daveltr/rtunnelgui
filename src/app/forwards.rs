@@ -158,7 +158,7 @@ impl App {
                             ui.label(RichText::new("●").color(color)).on_hover_text(tip);
                             ui.label(&f.name);
                             ui.horizontal(|ui| {
-                                ui.label(f.summary());
+                                ui.label(f.spec());
                                 if let Some(s) = service::detect(f.target_port).filter(|_| f.kind == Kind::Local) {
                                     ui.weak(format!("[{}]", s.name));
                                 }
