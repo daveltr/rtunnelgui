@@ -5,7 +5,7 @@ use super::settings_tab::open_external;
 use super::{is_active, port_text, App, Draft, GroupDraft, WARN_COLOR};
 use crate::hosts::KnownHost;
 use crate::model::{Forward, Group, Kind, Status};
-use crate::{ports, ssh_config, tunnel};
+use crate::{ports, service, ssh_config, tunnel};
 
 /// "▾" menu listing known hosts matching what's typed; picking one fills the field.
 fn host_menu(ui: &mut egui::Ui, hosts: &[KnownHost], field: &mut String) {
@@ -152,6 +152,9 @@ impl App {
                             ui.label(&f.name);
                             ui.horizontal(|ui| {
                                 ui.label(f.summary());
+                                if let Some(s) = service::detect(f.target_port).filter(|_| f.kind == Kind::Local) {
+                                    ui.weak(format!("[{}]", s.name));
+                                }
                                 if dead {
                                     ui.colored_label(WARN_COLOR, "⚠ no listener at target");
                                 }
@@ -172,9 +175,16 @@ impl App {
                                 }
                                 if f.kind == Kind::Local {
                                     ui.menu_button("⋯", |ui| {
-                                        if ui.add_enabled(is_active(&stt), egui::Button::new("Open in browser")).clicked() {
+                                        let web = service::detect(f.target_port).map_or(true, |s| s.web);
+                                        if web && ui.add_enabled(is_active(&stt), egui::Button::new("Open in browser")).clicked() {
                                             open_external(f.url());
                                             ui.close();
+                                        }
+                                        if let Some(cs) = service::connection_string(f) {
+                                            if ui.button("Copy connection string").clicked() {
+                                                ui.ctx().copy_text(cs);
+                                                ui.close();
+                                            }
                                         }
                                         if ui.button("Copy address").clicked() {
                                             ui.ctx().copy_text(f.local_addr());
