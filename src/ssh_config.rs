@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use crate::hosts::{include_paths, keyword_value, MAX_INCLUDE_DEPTH};
 use crate::store;
 
-/// Where the copy lives. The path must not contain spaces: ssh passes `-F` unquoted to ProxyJump hops
+/// Where the copy lives. The path must not contain spaces: ssh passes `-F` unquoted to `ProxyJump` hops
 /// (so not the macOS data dir, "Application Support").
 // ponytail: a home directory containing a space still breaks ProxyJump; needs another location if that happens.
 pub fn dir() -> Result<PathBuf> {

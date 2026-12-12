@@ -19,7 +19,7 @@ fn connect(host: &str, port: u16) -> Option<TcpStream> {
 pub fn latency(host: &str, port: u16) -> Option<u32> {
     let start = std::time::Instant::now();
     connect(host, port)?;
-    Some(start.elapsed().as_millis() as u32)
+    Some(u32::try_from(start.elapsed().as_millis()).unwrap_or(u32::MAX))
 }
 
 /// `Some(true)`: a listener answers at the far end. `Some(false)`: nothing there. `None`: cannot tell.
@@ -35,7 +35,7 @@ fn probe_with(f: &Forward, hold: Duration) -> Option<bool> {
         // -L: ssh accepts on the local port, then dials the target. A refused dial closes our socket at once.
         Kind::Local => {
             let host = match f.bind_addr.as_deref() {
-                None | Some("") | Some("*") | Some("0.0.0.0") | Some("::") => "127.0.0.1",
+                None | Some("" | "*" | "0.0.0.0" | "::") => "127.0.0.1",
                 Some(a) => a,
             };
             let mut s = connect(host, f.bind_port)?;

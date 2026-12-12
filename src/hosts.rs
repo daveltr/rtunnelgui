@@ -52,7 +52,7 @@ pub fn include_paths(value: &str, base: &Path) -> Vec<PathBuf> {
             };
             glob::glob(&full.to_string_lossy()).ok()
         })
-        .flat_map(|paths| paths.flatten())
+        .flat_map(std::iter::Iterator::flatten)
         .collect()
 }
 
@@ -84,7 +84,7 @@ pub fn parse_config(path: &Path, ssh_dir: &Path, depth: usize, visited: &mut Has
     }
 }
 
-/// Plain (non-hashed) host names from known_hosts, `[host]:port` unwrapped.
+/// Plain (non-hashed) host names from `known_hosts`, `[host]:port` unwrapped.
 pub fn parse_known_hosts(text: &str) -> Vec<(String, u16)> {
     let mut out: Vec<(String, u16)> = vec![];
     for line in text.lines() {

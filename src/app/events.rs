@@ -4,7 +4,7 @@ use chrono::Local;
 use eframe::egui::{self, ViewportCommand};
 use uuid::Uuid;
 
-use super::*;
+use super::{App, ports, Ordering, Forward, Group, TrayState, tray, Status, AppEvent, TrayAction, TunnelEvent, notify, STABLE_AFTER_SECS, Draft};
 
 impl App {
     // ---- window / tray -------------------------------------------------------------------
@@ -95,23 +95,23 @@ impl App {
                     TrayAction::Show => self.set_visible(ctx, true),
                     TrayAction::ToggleForward(id) => {
                         if self.active(id) {
-                            self.stop_tunnel(id)
+                            self.stop_tunnel(id);
                         } else {
-                            self.start(id)
+                            self.start(id);
                         }
                     }
                     TrayAction::ToggleGroup(id) => {
                         if self.group_active(id) {
-                            self.stop_group(id)
+                            self.stop_group(id);
                         } else {
-                            self.start_group(id)
+                            self.start_group(id);
                         }
                     }
                     TrayAction::ToggleProfile(id) => {
                         if self.profile_active(id) {
-                            self.stop_profile(id)
+                            self.stop_profile(id);
                         } else {
-                            self.start_profile(id)
+                            self.start_profile(id);
                         }
                     }
                     TrayAction::ToggleServer(host) => {

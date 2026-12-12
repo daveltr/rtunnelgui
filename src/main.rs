@@ -17,16 +17,13 @@ use eframe::egui;
 
 fn main() -> eframe::Result {
     // Logs go to <data dir>/app.log; fall back to stderr.
-    let _log_guard = match store::data_dir() {
-        Ok(dir) => {
-            let (w, guard) = tracing_appender::non_blocking(tracing_appender::rolling::never(dir, "app.log"));
-            tracing_subscriber::fmt().with_writer(w).with_ansi(false).init();
-            Some(guard)
-        }
-        Err(_) => {
-            tracing_subscriber::fmt::init();
-            None
-        }
+    let _log_guard = if let Ok(dir) = store::data_dir() {
+        let (w, guard) = tracing_appender::non_blocking(tracing_appender::rolling::never(dir, "app.log"));
+        tracing_subscriber::fmt().with_writer(w).with_ansi(false).init();
+        Some(guard)
+    } else {
+        tracing_subscriber::fmt::init();
+        None
     };
 
     let guard = match instance::acquire() {

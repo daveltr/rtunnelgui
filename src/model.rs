@@ -112,7 +112,7 @@ impl Forward {
     /// Where to reach a Local forward from this machine.
     pub fn local_addr(&self) -> String {
         let host = match self.bind_addr.as_deref() {
-            None | Some("") | Some("*") | Some("0.0.0.0") | Some("::") => "localhost",
+            None | Some("" | "*" | "0.0.0.0" | "::") => "localhost",
             Some(a) => a,
         };
         format!("{host}:{}", self.bind_port)

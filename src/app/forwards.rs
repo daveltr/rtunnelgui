@@ -382,12 +382,9 @@ impl App {
 
     /// Insert or replace a saved forward.
     fn upsert_forward(&mut self, f: Forward) {
-        match self.forwards.iter_mut().find(|x| x.id == f.id) {
-            Some(slot) => *slot = f,
-            None => {
-                self.status.insert(f.id, Status::Stopped);
-                self.forwards.push(f);
-            }
+        if let Some(slot) = self.forwards.iter_mut().find(|x| x.id == f.id) { *slot = f } else {
+            self.status.insert(f.id, Status::Stopped);
+            self.forwards.push(f);
         }
         self.save();
     }

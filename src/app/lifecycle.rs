@@ -6,7 +6,7 @@ use chrono::Local;
 use eframe::egui;
 use uuid::Uuid;
 
-use super::*;
+use super::{App, Forward, Status, HistoryEntry, history, Group, HashSet, AppEvent, MISSES_TO_WARN};
 
 /// Reconnect delay: 1s, 2s, 4s … capped at 60s.
 pub(super) fn backoff_secs(attempt: u32) -> u64 {
@@ -130,12 +130,9 @@ impl App {
         let ready: Vec<Uuid> = self.due.iter().filter(|(_, t)| **t <= now).map(|(i, _)| *i).collect();
         for id in ready {
             self.due.remove(&id);
-            match self.find_forward(id) {
-                Some(f) => self.start_forward(&f, true),
-                None => {
-                    self.attempts.remove(&id);
-                    self.status.insert(id, Status::Stopped);
-                }
+            if let Some(f) = self.find_forward(id) { self.start_forward(&f, true) } else {
+                self.attempts.remove(&id);
+                self.status.insert(id, Status::Stopped);
             }
         }
         if let Some(t) = self.due.values().min() {
@@ -156,7 +153,7 @@ impl App {
         }
         let now = Instant::now();
         if now >= self.next_probe {
-            self.next_probe = now + Duration::from_secs(secs.max(5) as u64);
+            self.next_probe = now + Duration::from_secs(u64::from(secs.max(5)));
             let mut seen = HashSet::new();
             for f in running.iter().filter(|f| seen.insert(f.ssh_host.clone())) {
                 let (host, port) = self.ssh_endpoint(f);

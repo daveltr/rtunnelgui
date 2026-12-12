@@ -247,7 +247,7 @@ impl App {
     }
 
     fn tunnel_name(&self, id: Uuid) -> String {
-        self.find_forward(id).map(|f| f.name).unwrap_or_else(|| "?".into())
+        self.find_forward(id).map_or_else(|| "?".into(), |f| f.name)
     }
 
     fn active(&self, id: Uuid) -> bool {

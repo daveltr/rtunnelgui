@@ -50,12 +50,9 @@ fn fold(text: &str, max: usize) -> Vec<HistoryEntry> {
     let mut out: Vec<HistoryEntry> = vec![];
     let mut at: HashMap<Uuid, usize> = HashMap::new();
     for e in text.lines().filter_map(|l| serde_json::from_str::<HistoryEntry>(l).ok()) {
-        match at.get(&e.session) {
-            Some(&i) => out[i] = e,
-            None => {
-                at.insert(e.session, out.len());
-                out.push(e);
-            }
+        if let Some(&i) = at.get(&e.session) { out[i] = e } else {
+            at.insert(e.session, out.len());
+            out.push(e);
         }
     }
     let skip = out.len().saturating_sub(max);

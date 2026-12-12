@@ -34,7 +34,7 @@ impl App {
             ui.label("ssh binary");
             ui.vertical(|ui| {
                 let mut path = self.settings.ssh_path.as_ref().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
-                let detected = tunnel::detect_ssh().map(|p| p.display().to_string()).unwrap_or_else(|| "not found on PATH".into());
+                let detected = tunnel::detect_ssh().map_or_else(|| "not found on PATH".into(), |p| p.display().to_string());
                 ui.add(egui::TextEdit::singleline(&mut path).hint_text(format!("auto-detect ({detected})")).desired_width(360.0));
                 self.settings.ssh_path = Some(path.trim().into()).filter(|p: &std::path::PathBuf| !p.as_os_str().is_empty());
             });

@@ -68,7 +68,7 @@ pub fn detect_ssh() -> Option<PathBuf> {
     find_on_path(if cfg!(windows) { "ssh.exe" } else { "ssh" }).or_else(|| Some(PathBuf::from(r"C:\Windows\System32\OpenSSH\ssh.exe")).filter(|p| cfg!(windows) && p.exists()))
 }
 
-/// macOS apps launched from Finder have no SSH_AUTH_SOCK; ask launchd for it.
+/// macOS apps launched from Finder have no `SSH_AUTH_SOCK`; ask launchd for it.
 fn launchd_auth_sock() -> Option<String> {
     if !cfg!(target_os = "macos") || std::env::var_os("SSH_AUTH_SOCK").is_some() {
         return None;
