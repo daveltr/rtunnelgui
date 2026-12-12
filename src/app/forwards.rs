@@ -92,6 +92,7 @@ impl App {
     }
 
     pub(super) fn forwards_tab(&mut self, ui: &mut egui::Ui) {
+        self.profiles_section(ui);
         self.groups_section(ui);
         ui.horizontal(|ui| {
             ui.heading("Forwards");

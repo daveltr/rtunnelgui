@@ -10,6 +10,7 @@ pub enum TrayAction {
     Show,
     ToggleForward(Uuid),
     ToggleGroup(Uuid),
+    ToggleProfile(Uuid),
     Quit,
 }
 
@@ -36,6 +37,7 @@ fn parse_action(id: &str) -> Option<TrayAction> {
             match kind {
                 "f" => Some(TrayAction::ToggleForward(uuid)),
                 "g" => Some(TrayAction::ToggleGroup(uuid)),
+                "p" => Some(TrayAction::ToggleProfile(uuid)),
                 _ => None,
             }
         }
@@ -181,6 +183,7 @@ mod tests {
         let id = Uuid::new_v4();
         assert!(matches!(parse_action(&format!("f:{id}")), Some(TrayAction::ToggleForward(x)) if x == id));
         assert!(matches!(parse_action(&format!("g:{id}")), Some(TrayAction::ToggleGroup(x)) if x == id));
+        assert!(matches!(parse_action(&format!("p:{id}")), Some(TrayAction::ToggleProfile(x)) if x == id));
         assert!(matches!(parse_action("quit"), Some(TrayAction::Quit)));
         assert!(parse_action("x:nope").is_none());
     }

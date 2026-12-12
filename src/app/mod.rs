@@ -2,6 +2,7 @@ mod forwards;
 mod history_tab;
 mod hosts_panel;
 mod ports_tab;
+mod profiles;
 mod settings_tab;
 
 use std::collections::{HashMap, HashSet};
@@ -16,7 +17,7 @@ use uuid::Uuid;
 
 use crate::history::{self, HistoryEntry};
 use crate::hosts::{self, HostSource, KnownHost};
-use crate::model::{parse_ports, Forward, Group, Kind, Settings, Status};
+use crate::model::{parse_ports, Forward, Group, Kind, Profile, Settings, Status};
 use crate::ports::{self, PortInfo};
 use crate::tray::{self, Tray, TrayAction, TrayState};
 use crate::tunnel::{self, TunnelEvent, TunnelManager};
@@ -318,6 +319,8 @@ pub struct App {
     tab: Tab,
     draft: Option<Draft>,
     group_draft: Option<GroupDraft>,
+    profiles: Vec<Profile>,
+    profile_draft: Option<profiles::ProfileDraft>,
     confirm_delete: Option<Uuid>,
     confirm_delete_group: Option<Uuid>,
     confirm_clear_history: bool,
@@ -358,6 +361,10 @@ impl App {
             notice = Some(format!("groups.json not loaded: {e:#}"));
             vec![]
         });
+        let profiles: Vec<Profile> = crate::store::load("profiles.json").unwrap_or_else(|e| {
+            notice = Some(format!("profiles.json not loaded: {e:#}"));
+            vec![]
+        });
         let settings: Settings = crate::store::load("settings.json").unwrap_or_else(|e| {
             notice = Some(format!("settings.json not loaded: {e:#}"));
             Settings::default()
@@ -396,6 +403,8 @@ impl App {
             tab: Tab::Forwards,
             draft: None,
             group_draft: None,
+            profiles,
+            profile_draft: None,
             confirm_delete: None,
             confirm_delete_group: None,
             confirm_clear_history: false,
@@ -483,6 +492,12 @@ impl App {
     fn save(&mut self) {
         if let Err(e) = crate::store::save("forwards.json", &self.forwards) {
             self.notice = Some(format!("could not save forwards: {e:#}"));
+        }
+    }
+
+    fn save_profiles(&mut self) {
+        if let Err(e) = crate::store::save("profiles.json", &self.profiles) {
+            self.notice = Some(format!("could not save profiles: {e:#}"));
         }
     }
 
@@ -675,6 +690,7 @@ impl App {
             label: format!("★ {} ({} ports)", g.name, g.ports.len()),
             checked: self.group_active(g.id),
         }));
+        entries.extend(self.profiles.iter().map(|p| tray::Entry { id: format!("p:{}", p.id), label: format!("▶ {}", p.name), checked: self.profile_active(p.id) }));
         let active = self.status.values().filter(|s| matches!(s, Status::Running { .. })).count();
         tray::TrayState { entries, active }
     }
@@ -711,6 +727,13 @@ impl App {
                             self.stop_group(id)
                         } else {
                             self.start_group(id)
+                        }
+                    }
+                    TrayAction::ToggleProfile(id) => {
+                        if self.profile_active(id) {
+                            self.stop_profile(id)
+                        } else {
+                            self.start_profile(id)
                         }
                     }
                     TrayAction::Quit => self.quit(),
@@ -808,6 +831,7 @@ impl eframe::App for App {
         self.draft_window(&ctx);
         self.delete_window(&ctx);
         self.group_window(&ctx);
+        self.profile_window(&ctx);
         self.delete_group_window(&ctx);
     }
 

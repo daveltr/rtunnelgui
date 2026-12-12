@@ -67,6 +67,15 @@ impl Default for Settings {
     }
 }
 
+/// A named set of forwards and groups that start and stop together.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Profile {
+    pub id: Uuid,
+    pub name: String,
+    pub forwards: Vec<Uuid>,
+    pub groups: Vec<Uuid>,
+}
+
 /// A favorite server plus several ports; starting it launches one Local forward per port.
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Group {
