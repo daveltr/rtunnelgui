@@ -192,7 +192,7 @@ impl App {
                                     action = Some(("delete", f.id));
                                 }
                                 if f.kind == Kind::Local {
-                                    ui.menu_button("⋯", |ui| {
+                                    egui::containers::menu::MenuButton::from_button(egui::Button::new("⚙").frame(false)).ui(ui, |ui| {
                                         let web = service::detect(f.target_port).map_or(true, |s| s.web);
                                         if web && ui.add_enabled(is_active(&stt), egui::Button::new("Open in browser")).clicked() {
                                             open_external(f.url());
