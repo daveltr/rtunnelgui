@@ -9,6 +9,7 @@ mod ports;
 mod service;
 mod ssh_config;
 mod store;
+mod transfer;
 mod tray;
 mod tunnel;
 

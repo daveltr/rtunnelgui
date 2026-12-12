@@ -38,7 +38,7 @@ Commands: `cargo run`, `cargo test`, `cargo test <name>` for a single test, `car
 
 ## Modules
 
-`app/` (state + event handling in `mod.rs`, one file per tab, `Bus`, `AppEvent`), `model`, `tunnel` (`TunnelManager`, `build_args`), `store`, `ports`, `history`, `hosts`, `tray`, `instance`, `platform/`.
+`app/` (state + event handling in `mod.rs`, one file per tab, `Bus`, `AppEvent`), `model`, `tunnel` (`TunnelManager`, `build_args`), `store`, `ports`, `history`, `hosts`, `tray`, `instance`, `health` (far-end probe, latency), `service` (port labels), `transfer` (export/import, ssh-config forwards), `platform/`.
 
 ## Build deps on Linux
 

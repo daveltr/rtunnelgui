@@ -1,7 +1,10 @@
 use eframe::egui;
 
 use super::App;
+use crate::model::{Forward, Status};
+use crate::transfer::{self, Bundle};
 use crate::tunnel;
+use uuid::Uuid;
 
 fn set_launch_at_login(enable: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -73,6 +76,19 @@ impl App {
             }
         });
         ui.small("Changes to the ssh path apply to tunnels started afterwards.");
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.button("Export forwards…").clicked() {
+                self.export_bundle();
+            }
+            if ui.button("Import…").clicked() {
+                self.import_bundle();
+            }
+            if ui.button("Import from ~/.ssh/config").clicked() {
+                self.import_ssh_config();
+            }
+        });
+        ui.small("Export/import covers forwards, groups and profiles (JSON). Import adds new items and skips ones already present.");
 
         // Persist on change (text fields save per keystroke; the file is tiny).
         let s = &self.settings;
@@ -91,5 +107,49 @@ impl App {
             }
             self.save_settings();
         }
+    }
+}
+
+impl App {
+    fn export_bundle(&mut self) {
+        let Some(path) = rfd::FileDialog::new().set_file_name("ssh-tunnel-manager.json").add_filter("JSON", &["json"]).save_file() else { return };
+        let b = Bundle { forwards: self.forwards.clone(), groups: self.groups.clone(), profiles: self.profiles.clone() };
+        let r = serde_json::to_vec_pretty(&b).map_err(anyhow::Error::from).and_then(|j| std::fs::write(&path, j).map_err(Into::into));
+        self.notice = Some(match r {
+            Ok(()) => format!("Exported {} forwards, {} groups, {} profiles to {}", b.forwards.len(), b.groups.len(), b.profiles.len(), path.display()),
+            Err(e) => format!("export failed: {e:#}"),
+        });
+    }
+
+    fn import_bundle(&mut self) {
+        let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() else { return };
+        let r = std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| serde_json::from_slice::<Bundle>(&b).map_err(Into::into));
+        match r {
+            Ok(b) => self.apply_import(b, &path.display().to_string()),
+            Err(e) => self.notice = Some(format!("import failed: {e:#}")),
+        }
+    }
+
+    fn import_ssh_config(&mut self) {
+        let forwards = transfer::from_ssh_config();
+        if forwards.is_empty() {
+            self.notice = Some("no LocalForward/RemoteForward/DynamicForward lines found in ~/.ssh/config".into());
+            return;
+        }
+        // Same Host+port seen before (an earlier import) counts as present: ids are random, so compare content.
+        let new: Vec<Forward> = forwards.into_iter().filter(|f| !self.forwards.iter().any(|x| (x.ssh_host.as_str(), x.kind, x.bind_port) == (f.ssh_host.as_str(), f.kind, f.bind_port))).collect();
+        self.apply_import(Bundle { forwards: new, ..Default::default() }, "~/.ssh/config");
+    }
+
+    fn apply_import(&mut self, b: Bundle, source: &str) {
+        let before: Vec<Uuid> = self.forwards.iter().map(|f| f.id).collect();
+        let m = transfer::merge(b, &mut self.forwards, &mut self.groups, &mut self.profiles);
+        for f in self.forwards.iter().filter(|f| !before.contains(&f.id)) {
+            self.status.insert(f.id, Status::Stopped);
+        }
+        self.save();
+        self.save_groups();
+        self.save_profiles();
+        self.notice = Some(format!("Imported {} new item(s) from {source}; {} already present", m.added, m.skipped));
     }
 }
