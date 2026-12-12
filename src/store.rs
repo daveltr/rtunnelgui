@@ -16,6 +16,11 @@ pub fn data_dir() -> Result<PathBuf> {
     Ok(dirs.data_dir().to_path_buf())
 }
 
+pub fn cache_dir() -> Result<PathBuf> {
+    let dirs = ProjectDirs::from("dev", "kratos", "ssh-tunnel-manager").context("no home directory")?;
+    Ok(dirs.cache_dir().to_path_buf())
+}
+
 /// Write `*.tmp`, fsync, rename — a crash never leaves a half-written file.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent() {

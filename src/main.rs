@@ -5,6 +5,7 @@ mod instance;
 mod model;
 mod platform;
 mod ports;
+mod ssh_config;
 mod store;
 mod tray;
 mod tunnel;

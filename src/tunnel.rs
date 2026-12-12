@@ -1,6 +1,6 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,6 +12,7 @@ use crate::app::{AppEvent, Bus};
 use crate::model::{Forward, Kind, Settings};
 use crate::platform;
 use crate::ports;
+use crate::ssh_config;
 
 const ALIVE_AFTER: Duration = Duration::from_secs(2);
 const STDERR_LINES: usize = 20;
@@ -22,7 +23,7 @@ pub enum TunnelEvent {
 }
 
 pub fn build_args(f: &Forward) -> Vec<String> {
-    let mut a: Vec<String> = ["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "-o", "BatchMode=yes"]
+    let mut a: Vec<String> = ["-N", "-o", "ExitOnForwardFailure=yes", "-o", "ClearAllForwardings=no", "-o", "ServerAliveInterval=30", "-o", "ServerAliveCountMax=3", "-o", "BatchMode=yes"]
         .map(String::from)
         .into();
     if let Some(p) = f.ssh_port {
@@ -76,9 +77,10 @@ fn launchd_auth_sock() -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|s| !s.is_empty())
 }
 
-pub fn build_command(f: &Forward, s: &Settings) -> Command {
+/// `config` is the forward-free copy; it goes first so a `-F` in `extra_opts` still wins.
+pub fn build_command(f: &Forward, s: &Settings, config: &Path) -> Command {
     let mut c = Command::new(ssh_path(s));
-    c.args(build_args(f)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
+    c.arg("-F").arg(config).args(build_args(f)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
     if let Some(sock) = s.ssh_auth_sock.clone().or_else(launchd_auth_sock) {
         c.env("SSH_AUTH_SOCK", sock);
     }
@@ -95,11 +97,13 @@ struct Handle {
 pub struct TunnelManager {
     bus: Bus,
     children: HashMap<Uuid, Handle>,
+    /// Overrides `ssh_config::dir()` in tests.
+    config_dir: Option<PathBuf>,
 }
 
 impl TunnelManager {
     pub fn new(bus: Bus) -> Self {
-        Self { bus, children: HashMap::new() }
+        Self { bus, children: HashMap::new(), config_dir: None }
     }
 
     pub fn pid_of(&self, id: Uuid) -> Option<u32> {
@@ -117,7 +121,9 @@ impl TunnelManager {
         if f.kind != Kind::Remote {
             ports::check_bindable(f.bind_addr.as_deref().unwrap_or("127.0.0.1"), f.bind_port)?;
         }
-        let mut child = build_command(f, s).spawn().map_err(|e| format!("cannot run ssh: {e}"))?;
+        let config = self.config_dir.clone().map_or_else(ssh_config::dir, Ok).and_then(|d| ssh_config::write(&d));
+        let config = config.map_err(|e| format!("cannot prepare ssh config: {e:#}"))?;
+        let mut child = build_command(f, s, &config).spawn().map_err(|e| format!("cannot run ssh: {e}"))?;
         platform::adopt(&child);
         let pid = child.id();
         let stderr = child.stderr.take();
@@ -219,7 +225,7 @@ mod tests {
 
     #[test]
     fn args_per_kind() {
-        let tail = |k| build_args(&fwd(k)).split_off(9); // after the 9 fixed leading args
+        let tail = |k| build_args(&fwd(k)).split_off(11); // after the 11 fixed leading args
         assert_eq!(tail(Kind::Local), ["-L", "8080:db:5432", "bastion"]);
         assert_eq!(tail(Kind::Remote), ["-R", "8080:db:5432", "bastion"]);
         assert_eq!(tail(Kind::Dynamic), ["-D", "8080", "bastion"]);
@@ -232,7 +238,7 @@ mod tests {
         f.ssh_port = Some(2222);
         f.identity = Some("/k/id".into());
         f.extra_opts = vec!["-J".into(), "jump".into()];
-        assert_eq!(build_args(&f).split_off(9), ["-p", "2222", "-i", "/k/id", "-J", "jump", "-L", "0.0.0.0:8080:db:5432", "bastion"]);
+        assert_eq!(build_args(&f).split_off(11), ["-p", "2222", "-i", "/k/id", "-J", "jump", "-L", "0.0.0.0:8080:db:5432", "bastion"]);
     }
 
     #[cfg(unix)]
@@ -249,6 +255,7 @@ mod tests {
         };
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut m = TunnelManager::new(Bus { tx, ctx: eframe::egui::Context::default() });
+        m.config_dir = Some(dir.join("ssh_config"));
         let mut f = fwd(Kind::Remote); // Remote skips the local bind check
         let next = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
 

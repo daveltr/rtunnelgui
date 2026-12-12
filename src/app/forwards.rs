@@ -5,7 +5,7 @@ use uuid::Uuid;
 use super::{is_active, App, Draft, GroupDraft};
 use crate::hosts::KnownHost;
 use crate::model::{Forward, Group, Kind, Status};
-use crate::{ports, tunnel};
+use crate::{ports, ssh_config, tunnel};
 
 /// "▾" menu listing known hosts matching what's typed; picking one fills the field.
 fn host_menu(ui: &mut egui::Ui, hosts: &[KnownHost], field: &mut String) {
@@ -262,10 +262,15 @@ impl App {
             ui.separator();
             match &parsed {
                 Ok(f) => {
-                    let cmd = format!("ssh {}", tunnel::build_args(f).join(" "));
+                    let config = ssh_config::dir().map(|d| format!("-F \"{}\" ", d.join("config").display())).unwrap_or_default();
+                    let cmd = format!("ssh {config}{}", tunnel::build_args(f).join(" "));
                     ui.label("Command:");
                     ui.add(egui::Label::new(RichText::new(&cmd).monospace()).wrap());
                     if ui.small_button("Copy").clicked() {
+                        // The pasted command needs the config copy to exist, even before the first start.
+                        if let Err(e) = ssh_config::dir().and_then(|d| ssh_config::write(&d)) {
+                            tracing::warn!("cannot prepare ssh config: {e:#}");
+                        }
                         ctx.copy_text(cmd);
                     }
                 }

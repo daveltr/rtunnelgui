@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use crate::app::{AppEvent, Bus};
 
-const MAX_INCLUDE_DEPTH: usize = 16;
+pub const MAX_INCLUDE_DEPTH: usize = 16;
 const RESOLVE_THREADS: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -32,11 +32,28 @@ fn home() -> Option<PathBuf> {
 }
 
 /// "Keyword value" or "Keyword=value"; comments stripped, keyword lowercased.
-fn keyword_value(line: &str) -> Option<(String, &str)> {
+pub fn keyword_value(line: &str) -> Option<(String, &str)> {
     let line = line.split('#').next()?.trim();
     let i = line.find(|c: char| c.is_whitespace() || c == '=')?;
     let value = line[i..].trim_start_matches(|c: char| c.is_whitespace() || c == '=').trim();
     Some((line[..i].to_lowercase(), value)).filter(|(_, v)| !v.is_empty())
+}
+
+/// Files matched by an `Include` value; relative patterns resolve against `base`.
+pub fn include_paths(value: &str, base: &Path) -> Vec<PathBuf> {
+    value
+        .split_whitespace()
+        .map(|p| p.trim_matches('"'))
+        .filter_map(|pat| {
+            let full = match (pat.strip_prefix("~/"), home()) {
+                (Some(rest), Some(h)) => h.join(rest),
+                _ if Path::new(pat).is_absolute() => PathBuf::from(pat),
+                _ => base.join(pat),
+            };
+            glob::glob(&full.to_string_lossy()).ok()
+        })
+        .flat_map(|paths| paths.flatten())
+        .collect()
 }
 
 /// Collect concrete `Host` aliases, following `Include`. `files` gets every file read (for mtime watching).
@@ -58,16 +75,8 @@ pub fn parse_config(path: &Path, ssh_dir: &Path, depth: usize, visited: &mut Has
                 }
             }
             "include" => {
-                for pat in value.split_whitespace().map(|p| p.trim_matches('"')) {
-                    let full = match (pat.strip_prefix("~/"), home()) {
-                        (Some(rest), Some(h)) => h.join(rest),
-                        _ if Path::new(pat).is_absolute() => PathBuf::from(pat),
-                        _ => ssh_dir.join(pat),
-                    };
-                    let Ok(paths) = glob::glob(&full.to_string_lossy()) else { continue };
-                    for p in paths.flatten() {
-                        parse_config(&p, ssh_dir, depth + 1, visited, aliases, files);
-                    }
+                for p in include_paths(value, ssh_dir) {
+                    parse_config(&p, ssh_dir, depth + 1, visited, aliases, files);
                 }
             }
             _ => {} // Match blocks are ignored; `ssh -G` resolves them correctly anyway.
