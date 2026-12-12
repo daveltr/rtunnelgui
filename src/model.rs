@@ -145,4 +145,14 @@ mod tests {
         assert_ne!(a[0].id, a[1].id);
         assert_eq!(a[1].summary(), "L 80 → localhost:80 via pluto");
     }
+
+    #[test]
+    fn group_expansion_maps_ports_and_inherits() {
+        let mk = |ports: &str| Group { id: Uuid::new_v4(), name: "G".into(), ssh_host: "h".into(), ssh_port: Some(2222), identity: Some("/k".into()), extra_opts: vec!["-J".into(), "j".into()], ports: parse_ports(ports).unwrap(), auto_start: true, auto_reconnect: true };
+        let (g1, g2) = (mk("8080:80"), mk("8080:80"));
+        let f = &g1.forwards()[0];
+        assert!(f.kind == Kind::Local && f.bind_port == 8080 && f.target_port == 80 && f.target_host == "localhost");
+        assert!(f.ssh_port == Some(2222) && f.identity.as_deref() == Some(std::path::Path::new("/k")) && f.extra_opts == ["-J", "j"] && f.auto_start && f.auto_reconnect);
+        assert_ne!(f.id, g2.forwards()[0].id); // same port in two groups must not collide
+    }
 }

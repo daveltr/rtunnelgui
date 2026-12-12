@@ -58,6 +58,11 @@ fn backoff_secs(attempt: u32) -> u64 {
     (1u64 << attempt.saturating_sub(1).min(6)).min(60)
 }
 
+/// Attempt number for the next retry; a tunnel that stayed up long enough restarts the backoff.
+fn next_attempt(prev: u32, stable: bool) -> u32 {
+    if stable { 1 } else { prev + 1 }
+}
+
 fn is_active(st: &Status) -> bool {
     matches!(st, Status::Starting | Status::Running { .. } | Status::Reconnecting { .. })
 }
@@ -536,7 +541,7 @@ impl App {
     }
 
     fn schedule_retry(&mut self, id: Uuid, stable: bool) {
-        let n = if stable { 0 } else { self.attempts.get(&id).copied().unwrap_or(0) } + 1;
+        let n = next_attempt(self.attempts.get(&id).copied().unwrap_or(0), stable);
         self.attempts.insert(id, n);
         self.due.insert(id, Instant::now() + Duration::from_secs(backoff_secs(n)));
         self.status.insert(id, Status::Reconnecting { attempt: n });
@@ -659,14 +664,19 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.drain_events(&ctx);
-        self.run_due_retries(&ctx);
+    /// eframe skips `ui()` while the window is hidden but still calls `logic()`.
+    /// Tray clicks, retries and tray state must run here or they stall in the tray.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.drain_events(ctx);
+        self.run_due_retries(ctx);
         let tray_state = self.tray_state();
         if let Some(t) = &mut self.tray {
             t.update(tray_state);
         }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
         // Close button hides to the tray (only if there is a tray to restore from).
         if self.tray.is_some() && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -719,5 +729,12 @@ mod tests {
     fn backoff_doubles_to_cap() {
         let v: Vec<u64> = (1..=9).map(backoff_secs).collect();
         assert_eq!(v, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
+    }
+
+    #[test]
+    fn backoff_resets_only_when_stable() {
+        assert_eq!(next_attempt(0, false), 1);
+        assert_eq!(next_attempt(4, false), 5);
+        assert_eq!(next_attempt(4, true), 1);
     }
 }

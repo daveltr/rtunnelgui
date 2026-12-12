@@ -30,6 +30,8 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
+There is no CI; run these checks locally before a release. Only macOS has been run by hand. Windows compiles, and the Linux tray (GTK thread) is untested.
+
 Installers (`.msi`, `.dmg`/`.app`, `.deb`, AppImage) via [cargo-packager](https://github.com/crabnebula-dev/cargo-packager): `cargo install cargo-packager --locked && cargo packager --release`.
 
 ## Where things are stored

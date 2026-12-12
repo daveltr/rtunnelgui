@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## State of the repo
 
-All phases of `plans/ssh-tunnel-manager-plan.md` are implemented plus favorite groups. Only macOS has been run by hand; Windows compiles (`cargo check --target x86_64-pc-windows-msvc`) and Linux (GTK tray thread) has not been run. The tray test matrix and packaging are unverified; see the unchecked plan items.
+All phases of `plans/archive/ssh-tunnel-manager-plan.md` are implemented plus favorite groups. Only macOS has been run by hand; Windows compiles (`cargo check --target x86_64-pc-windows-msvc`) and Linux (GTK tray thread) has not been run. The tray test matrix and packaging are unverified; see the unchecked plan items. There is no CI by choice: checks and packaging run locally.
 
 ## What it is
 
@@ -15,7 +15,7 @@ Commands: `cargo run`, `cargo test`, `cargo test <name>` for a single test, `car
 ## Architecture (the parts that span files)
 
 - **Single event channel.** One `crossbeam_channel::unbounded::<AppEvent>()`. Every background thread (tunnel watchers, port scanner, host watcher, tray and signal handlers) holds a `Sender` and an `egui::Context` clone, and must call `ctx.request_repaint()` after each send. A hidden window does not repaint on its own, so a missed call means events stall while the app is in the tray.
-- **UI thread owns all mutable state.** No `Mutex` on the model. It drains `AppEvent` each frame.
+- **UI thread owns all mutable state.** No `Mutex` on the model. It drains `AppEvent` in `App::logic`, not `ui`: eframe skips `ui` while the window is hidden, so draining there stalls tray clicks.
 - **Tunnels are child `ssh -N` processes**, one watcher thread per child. The watcher captures the last ~20 lines of stderr and sends `TunnelEvent::Exited`. A child alive after 2s counts as `Running`. An earlier exit is `Failed(stderr)`. This heuristic relies on `-o ExitOnForwardFailure=yes`.
 - **ssh args are always a `Vec`, never a shell string.** `BatchMode=yes` is on, so key or agent auth is required and there are no password prompts.
 - **Tray.** On macOS/Windows the `TrayIcon` lives on the UI thread; on Linux GTK and the tray run on a dedicated thread and receive `TrayState` over a channel (`tray.rs`). Menu clicks arrive via `MenuEvent::set_event_handler` and become `AppEvent::Tray`. The close button is intercepted (`CancelClose` + `Visible(false)`) only when a tray exists. Quit calls `stop_all` then `process::exit`, because a hidden window may not process `Close`.
