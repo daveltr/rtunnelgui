@@ -4,7 +4,7 @@ mod hosts_panel;
 mod ports_tab;
 mod settings_tab;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::TcpListener;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -23,12 +23,17 @@ use crate::tunnel::{self, TunnelEvent, TunnelManager};
 
 /// A connection must stay up this long before the reconnect backoff resets.
 const STABLE_AFTER_SECS: i64 = 30;
+/// Probes in a row that must find no listener before the UI warns (one miss can be a blip).
+const MISSES_TO_WARN: u8 = 2;
+pub(super) const WARN_COLOR: Color32 = Color32::from_rgb(255, 140, 0);
 
 pub enum AppEvent {
     Tunnel(TunnelEvent),
     Ports(Vec<PortInfo>),
     Hosts(Vec<KnownHost>),
     Tray(TrayAction),
+    /// Far-end probe result: `Some(true)` listener found, `Some(false)` none, `None` could not tell.
+    Health { id: Uuid, ok: Option<bool> },
 }
 
 /// Channel sender + repaint handle: a hidden window never repaints on its own.
@@ -302,6 +307,11 @@ pub struct App {
     sessions: HashMap<Uuid, HistoryEntry>,
     /// Consecutive failed attempts, and when the next retry fires.
     attempts: HashMap<Uuid, u32>,
+    /// Consecutive probes that found no listener at the far end, per running forward.
+    misses: HashMap<Uuid, u8>,
+    probing: HashSet<Uuid>,
+    next_probe: Instant,
+    bus: Bus,
     due: HashMap<Uuid, Instant>,
     tray: Option<Tray>,
     window_visible: bool,
@@ -366,7 +376,8 @@ impl App {
 
         let mut app = Self {
             rx,
-            manager: TunnelManager::new(bus),
+            manager: TunnelManager::new(bus.clone()),
+            bus,
             status: forwards.iter().map(|f| (f.id, Status::Stopped)).collect(),
             forwards,
             groups,
@@ -376,6 +387,9 @@ impl App {
             history: history::load(),
             sessions: HashMap::new(),
             attempts: HashMap::new(),
+            misses: HashMap::new(),
+            probing: HashSet::new(),
+            next_probe: Instant::now(),
             due: HashMap::new(),
             tray,
             window_visible,
@@ -608,6 +622,33 @@ impl App {
         }
     }
 
+    /// Probe the far end of every running tunnel each `health_interval_secs`.
+    fn run_health(&mut self, ctx: &egui::Context) {
+        let running: Vec<Forward> = self.status.iter().filter(|(_, s)| matches!(s, Status::Running { .. })).filter_map(|(id, _)| self.find_forward(*id)).collect();
+        self.misses.retain(|id, _| running.iter().any(|f| f.id == *id));
+        let secs = self.settings.health_interval_secs;
+        if secs == 0 {
+            self.misses.clear();
+            return;
+        }
+        let now = Instant::now();
+        if now >= self.next_probe {
+            self.next_probe = now + Duration::from_secs(secs.max(5) as u64);
+            for f in running {
+                if self.probing.insert(f.id) {
+                    let bus = self.bus.clone();
+                    std::thread::spawn(move || bus.send(AppEvent::Health { id: f.id, ok: crate::health::probe(&f) }));
+                }
+            }
+        }
+        ctx.request_repaint_after(self.next_probe.saturating_duration_since(now));
+    }
+
+    /// Running, but the last probes found nothing listening at the far end.
+    pub(super) fn no_listener(&self, id: Uuid) -> bool {
+        self.misses.get(&id).is_some_and(|n| *n >= MISSES_TO_WARN) && matches!(self.status.get(&id), Some(Status::Running { .. }))
+    }
+
     // ---- window / tray -------------------------------------------------------------------
 
     fn set_visible(&mut self, ctx: &egui::Context, visible: bool) {
@@ -645,6 +686,16 @@ impl App {
             match ev {
                 AppEvent::Ports(p) => self.ports = p,
                 AppEvent::Hosts(h) => self.hosts = h,
+                AppEvent::Health { id, ok } => {
+                    self.probing.remove(&id);
+                    match ok {
+                        Some(true) => {
+                            self.misses.remove(&id);
+                        }
+                        Some(false) => *self.misses.entry(id).or_default() += 1,
+                        None => {}
+                    }
+                }
                 AppEvent::Tray(a) => match a {
                     TrayAction::ToggleWindow => self.set_visible(ctx, !self.window_visible),
                     TrayAction::Show => self.set_visible(ctx, true),
@@ -712,6 +763,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_events(ctx);
         self.run_due_retries(ctx);
+        self.run_health(ctx);
         let tray_state = self.tray_state();
         if let Some(t) = &mut self.tray {
             t.update(tray_state);

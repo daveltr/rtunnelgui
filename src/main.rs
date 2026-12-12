@@ -1,4 +1,5 @@
 mod app;
+mod health;
 mod history;
 mod hosts;
 mod instance;

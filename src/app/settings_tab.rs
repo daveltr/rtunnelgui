@@ -47,6 +47,12 @@ impl App {
             ui.label("");
             ui.checkbox(&mut self.settings.reconnect_default, "Reconnect automatically by default (new forwards)");
             ui.end_row();
+            ui.label("Far-end check");
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut self.settings.health_interval_secs).range(0..=600).suffix(" s"));
+                ui.label("0 = off, otherwise at least 5. Warns when a running tunnel has no listener at its target.");
+            });
+            ui.end_row();
         });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
@@ -69,7 +75,8 @@ impl App {
             || s.ssh_auth_sock != before.ssh_auth_sock
             || s.start_minimized != before.start_minimized
             || s.launch_at_login != before.launch_at_login
-            || s.reconnect_default != before.reconnect_default;
+            || s.reconnect_default != before.reconnect_default
+            || s.health_interval_secs != before.health_interval_secs;
         if changed {
             if s.launch_at_login != before.launch_at_login {
                 if let Err(e) = set_launch_at_login(s.launch_at_login) {

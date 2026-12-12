@@ -1,7 +1,7 @@
 use eframe::egui::{self, Color32, RichText};
 use uuid::Uuid;
 
-use super::{is_active, port_text, App, Draft, GroupDraft};
+use super::{is_active, port_text, App, Draft, GroupDraft, WARN_COLOR};
 use crate::hosts::KnownHost;
 use crate::model::{Forward, Group, Kind, Status};
 use crate::{ports, ssh_config, tunnel};
@@ -52,11 +52,15 @@ impl App {
             let running = fwds.iter().filter(|f| matches!(st(f), Status::Running { .. })).count();
             let active = fwds.iter().filter(|f| is_active(&st(f))).count();
             let ports: Vec<String> = g.ports.iter().map(|p| if p.local == p.remote { p.local.to_string() } else { format!("{}:{}", p.local, p.remote) }).collect();
+            let dead: Vec<String> = fwds.iter().filter(|f| self.no_listener(f.id)).map(|f| f.bind_port.to_string()).collect();
             ui.horizontal(|ui| {
-                let color = if running == fwds.len() { Color32::GREEN } else if active > 0 { Color32::YELLOW } else { Color32::GRAY };
+                let color = if !dead.is_empty() { WARN_COLOR } else if running == fwds.len() { Color32::GREEN } else if active > 0 { Color32::YELLOW } else { Color32::GRAY };
                 ui.label(RichText::new("●").color(color));
                 ui.strong(&g.name);
                 ui.label(format!("{} — ports {} ({running}/{} running)", g.ssh_host, ports.join(", "), fwds.len()));
+                if !dead.is_empty() {
+                    ui.colored_label(WARN_COLOR, format!("⚠ no listener at target: {}", dead.join(", ")));
+                }
                 if active < fwds.len() && ui.button("Start").clicked() {
                     action = Some(("start", g.id));
                 }
@@ -112,13 +116,17 @@ impl App {
             let running = fwds.iter().filter(|f| matches!(st(f), Status::Running { .. })).count();
             let active = fwds.iter().filter(|f| is_active(&st(f))).count();
             let failed = fwds.iter().any(|f| matches!(st(f), Status::Failed(_)));
+            let dead = fwds.iter().filter(|f| self.no_listener(f.id)).count();
             let id = ui.make_persistent_id(("server", host));
             egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false)
                 .show_header(ui, |ui| {
-                    let color = if failed { Color32::RED } else if running == fwds.len() { Color32::GREEN } else if active > 0 { Color32::YELLOW } else { Color32::GRAY };
+                    let color = if failed { Color32::RED } else if dead > 0 { WARN_COLOR } else if running == fwds.len() { Color32::GREEN } else if active > 0 { Color32::YELLOW } else { Color32::GRAY };
                     ui.label(RichText::new("●").color(color));
                     ui.strong(host);
                     ui.label(format!("({running}/{} running)", fwds.len()));
+                    if dead > 0 {
+                        ui.colored_label(WARN_COLOR, format!("⚠ {dead} without listener"));
+                    }
                     if active < fwds.len() && ui.button("Start all").clicked() {
                         host_action = Some((true, host.to_string()));
                     }
@@ -130,16 +138,23 @@ impl App {
                     egui::Grid::new(("fwds", host)).striped(true).num_columns(4).show(ui, |ui| {
                         for f in &fwds {
                             let stt = st(f);
+                            let dead = self.no_listener(f.id);
                             let (color, tip) = match &stt {
                                 Status::Stopped => (Color32::GRAY, "stopped".to_string()),
                                 Status::Starting => (Color32::YELLOW, "starting".into()),
                                 Status::Reconnecting { attempt } => (Color32::YELLOW, format!("reconnecting (attempt {attempt})")),
+                                Status::Running { .. } if dead => (WARN_COLOR, format!("running, but nothing is listening at {}:{}", f.target_host, f.target_port)),
                                 Status::Running { pid, since } => (Color32::GREEN, format!("running (pid {pid}) since {}", since.format("%H:%M:%S"))),
                                 Status::Failed(e) => (Color32::RED, e.clone()),
                             };
                             ui.label(RichText::new("●").color(color)).on_hover_text(tip);
                             ui.label(&f.name);
-                            ui.label(f.summary());
+                            ui.horizontal(|ui| {
+                                ui.label(f.summary());
+                                if dead {
+                                    ui.colored_label(WARN_COLOR, "⚠ no listener at target");
+                                }
+                            });
                             ui.horizontal(|ui| {
                                 if is_active(&stt) {
                                     if ui.button("Stop").clicked() {

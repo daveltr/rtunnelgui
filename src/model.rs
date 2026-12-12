@@ -49,7 +49,7 @@ pub enum Status {
     Failed(String),
 }
 
-#[derive(Serialize, Deserialize, Default, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(default)]
 pub struct Settings {
     pub ssh_path: Option<PathBuf>,
@@ -57,6 +57,14 @@ pub struct Settings {
     pub start_minimized: bool,
     pub launch_at_login: bool,
     pub reconnect_default: bool,
+    /// Seconds between far-end listener checks on running tunnels; 0 = off.
+    pub health_interval_secs: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { ssh_path: None, ssh_auth_sock: None, start_minimized: false, launch_at_login: false, reconnect_default: false, health_interval_secs: 30 }
+    }
 }
 
 /// A favorite server plus several ports; starting it launches one Local forward per port.
